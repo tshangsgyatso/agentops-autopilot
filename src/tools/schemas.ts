@@ -6,51 +6,51 @@ export interface ToolSchema {
   parameters: {
     type: "object";
     required: string[];
-    properties: Record<string, { type: string; description: string }>;
+    properties: Record<string, { type: "string" | "number"; description: string }>;
   };
 }
 
 export const TOOL_SCHEMAS: Record<ToolName, ToolSchema> = {
   query_logs: {
     name: "query_logs",
-    description: "Search structured production logs for a service and optional signature filter.",
+    description: "Search simulated structured logs for a service.",
     parameters: {
       type: "object",
       required: ["service"],
       properties: {
-        service: { type: "string", description: "Service name to search" },
-        query: { type: "string", description: "Free-text or signature filter" },
-        limit: { type: "number", description: "Maximum log lines to return" },
+        service: { type: "string", description: "Service name" },
+        query: { type: "string", description: "Optional filter" },
+        limit: { type: "number", description: "Max lines" },
       },
     },
   },
   query_metrics: {
     name: "query_metrics",
-    description: "Read current golden-signal metrics versus baseline for a service.",
+    description: "Read simulated golden-signal metrics and series.",
     parameters: {
       type: "object",
       required: ["service"],
       properties: {
         service: { type: "string", description: "Service name" },
-        metric: { type: "string", description: "Optional metric name filter" },
+        metric: { type: "string", description: "Optional metric filter" },
       },
     },
   },
   get_recent_deploys: {
     name: "get_recent_deploys",
-    description: "List recent deploys for a service, newest first.",
+    description: "List simulated deploys for a service.",
     parameters: {
       type: "object",
       required: ["service"],
       properties: {
         service: { type: "string", description: "Service name" },
-        windowMinutes: { type: "number", description: "Lookback window in minutes" },
+        windowMinutes: { type: "number", description: "Lookback window" },
       },
     },
   },
   inspect_service_topology: {
     name: "inspect_service_topology",
-    description: "Return dependency graph, tier, replica counts, and neighbor health.",
+    description: "Return simulated dependency graph and neighbor health.",
     parameters: {
       type: "object",
       required: ["service"],
@@ -61,14 +61,14 @@ export const TOOL_SCHEMAS: Record<ToolName, ToolSchema> = {
   },
   search_incident_memory: {
     name: "search_incident_memory",
-    description: "Retrieve similar historical incidents from persistent incident memory.",
+    description: "Search session and seed incident memory.",
     parameters: {
       type: "object",
       required: ["text"],
       properties: {
-        service: { type: "string", description: "Optional service filter boost" },
-        text: { type: "string", description: "Symptom text used for similarity search" },
-        limit: { type: "number", description: "Maximum hits" },
+        service: { type: "string", description: "Optional service" },
+        text: { type: "string", description: "Symptom text" },
+        limit: { type: "number", description: "Max hits" },
       },
     },
   },
@@ -76,11 +76,16 @@ export const TOOL_SCHEMAS: Record<ToolName, ToolSchema> = {
 
 export function validateToolArgs(tool: ToolName, args: Record<string, unknown>): string | null {
   const schema = TOOL_SCHEMAS[tool];
+  if (!schema) return `Unknown tool ${tool}`;
   for (const key of schema.parameters.required) {
-    const value = args[key];
-    if (value === undefined || value === null || value === "") {
+    if (args[key] === undefined || args[key] === null || args[key] === "") {
       return `Missing required argument '${key}' for ${tool}`;
     }
+  }
+  for (const [key, spec] of Object.entries(schema.parameters.properties)) {
+    if (args[key] === undefined) continue;
+    if (spec.type === "string" && typeof args[key] !== "string") return `Argument '${key}' for ${tool} must be a string`;
+    if (spec.type === "number" && typeof args[key] !== "number") return `Argument '${key}' for ${tool} must be a number`;
   }
   return null;
 }

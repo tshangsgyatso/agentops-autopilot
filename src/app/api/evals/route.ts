@@ -1,14 +1,16 @@
 import { runEvalSuite } from "@/evals/suite";
-import { clientKey, takeToken } from "@/runtime/rateLimit";
+import { clientKey, EVAL_LIMIT, INCIDENT_RUN_WINDOW_MS, rateLimitBody, takeToken } from "@/runtime/rateLimit";
+import { ndjsonStream } from "@/runtime/stream";
 
 export async function POST(request: Request) {
-  const limit = takeToken(`evals:${clientKey(request)}`, 6, 10 * 60_000);
+  const limit = takeToken(`evals:${clientKey(request)}`, EVAL_LIMIT, INCIDENT_RUN_WINDOW_MS);
   if (!limit.ok) {
-    return Response.json(
-      { error: "Rate limit exceeded for eval suite", retryAfterMs: limit.retryAfterMs },
-      { status: 429 },
-    );
+    const seconds = Math.max(1, Math.ceil(limit.retryAfterMs / 1000));
+    return Response.json(rateLimitBody("eval suite", limit.retryAfterMs), { status: 429, headers: { "Retry-After": String(seconds) } });
   }
-  const result = await runEvalSuite({ fast: false });
-  return Response.json({ result });
+  return ndjsonStream(async (emit) => {
+    emit({ event: "eval_started", seq: 1, patch: { engineLabel: "Built-in Engine (deterministic, no external LLM call)" } });
+    const result = await runEvalSuite({ heldOut: true, limit: 50, fast: true });
+    emit({ event: "eval_completed", seq: 2, patch: { result } });
+  });
 }

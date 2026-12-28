@@ -19,7 +19,7 @@ export const metadata: Metadata = {
     "Autonomous multi-agent incident response console with live traces, chaos recovery, and human-in-the-loop guardrails.",
 };
 
-export default function RootLayout({ children }: LayoutProps<"/">) {
+export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
     <html lang="en" className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}>
       <head>

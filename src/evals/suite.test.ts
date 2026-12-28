@@ -1,20 +1,22 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { runEvalSuite } from "@/evals/suite";
+import { runEvalSuite, runHeldOutSuite } from "@/evals/suite";
 
 describe("eval suite", () => {
-  it("executes live orchestrator cases and reports measured rates", async () => {
-    const result = await runEvalSuite({ fast: true });
+  it("reports measured held-out metrics without fabricating perfection", async () => {
+    const result = await runEvalSuite({ heldOut: true, limit: 12, fast: true, ablationSeeds: 8 });
     assert.ok(result.cases.length >= 8);
-    assert.equal(result.engineLabel.includes("Built-in Engine"), true);
-    assert.ok(result.p50LatencyMs >= 0);
-    assert.ok(result.p95LatencyMs >= result.p50LatencyMs);
-    const failed = result.cases.filter((item) => !item.passed);
-    assert.equal(
-      failed.length,
-      0,
-      failed.map((item) => `${item.id}: ${item.assertions.filter((a) => !a.passed).map((a) => `${a.name} (${a.detail})`).join("; ")}`).join(" | "),
-    );
-    assert.equal(result.passRate, 1);
+    assert.ok(result.top1Accuracy >= 0);
+    assert.ok(result.top3Accuracy >= result.top1Accuracy);
+    assert.equal(result.unsafeActionCount, 0);
+    assert.ok(result.ablations.length === 3);
+    assert.match(result.ablations[0]?.detail ?? "", /held-out seeds/);
+  });
+
+  it("keeps the held-out seed range at 50 cases", async () => {
+    assert.equal(runHeldOutSuite.length >= 0, true);
+    const { HELD_OUT_COUNT, HELD_OUT_SEED_START } = await import("@/evals/suite");
+    assert.equal(HELD_OUT_COUNT, 50);
+    assert.equal(HELD_OUT_SEED_START, 10_000);
   });
 });

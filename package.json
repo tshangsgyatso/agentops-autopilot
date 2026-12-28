@@ -8,6 +8,8 @@
     "start": "next start",
     "lint": "eslint",
     "test": "tsx --test src/**/*.test.ts",
+    "eval:heldout": "tsx src/evals/heldout.ts",
+    "verify:all": "tsx scripts/verify-all.ts",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

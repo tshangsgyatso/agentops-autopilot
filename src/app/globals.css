@@ -1,18 +1,16 @@
 @import "tailwindcss";
 
 :root {
-  --bg: #071018;
-  --bg-elev: #0d1724;
-  --bg-soft: #122033;
-  --line: #1d3148;
-  --text: #e7eef7;
-  --muted: #8aa0b8;
-  --cyan: #3ee0c5;
-  --cyan-dim: #1a6f64;
-  --amber: #ffb020;
-  --red: #ff5d6c;
-  --green: #5ee08a;
-  --violet: #9b8cff;
+  --bg: #0b1220;
+  --bg-elev: #111827;
+  --bg-soft: #1f2937;
+  --line: #334155;
+  --text: #e5eef8;
+  --muted: #94a3b8;
+  --accent: #38bdf8;
+  --amber: #f59e0b;
+  --red: #f87171;
+  --green: #34d399;
 }
 
 @theme inline {
@@ -22,12 +20,9 @@
   --font-mono: var(--font-geist-mono);
 }
 
-* {
-  box-sizing: border-box;
-}
+* { box-sizing: border-box; }
 
-html,
-body {
+html, body {
   min-height: 100%;
   background: var(--bg);
   color: var(--text);
@@ -36,39 +31,26 @@ body {
 body {
   font-family: var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
   overflow-x: hidden;
-  background-image:
-    radial-gradient(circle at top left, rgba(62, 224, 197, 0.08), transparent 28%),
-    linear-gradient(180deg, #08131d 0%, #071018 40%, #060d14 100%);
 }
 
-button,
-input,
-textarea,
-select {
-  font: inherit;
-}
-
-::-webkit-scrollbar {
-  width: 10px;
-  height: 10px;
-}
-
-::-webkit-scrollbar-thumb {
-  background: #23405c;
-  border-radius: 999px;
-}
+button, input, textarea, select { font: inherit; }
 
 .panel {
-  background: color-mix(in srgb, var(--bg-elev) 92%, black);
+  background: var(--bg-elev);
   border: 1px solid var(--line);
-  border-radius: 16px;
+  border-radius: 8px;
 }
 
 .chip {
   border: 1px solid var(--line);
-  border-radius: 999px;
-  padding: 0.15rem 0.55rem;
-  font-size: 0.72rem;
+  border-radius: 4px;
+  padding: 0.1rem 0.4rem;
+  font-size: 0.68rem;
   letter-spacing: 0.04em;
   text-transform: uppercase;
+  font-family: var(--font-geist-mono), ui-monospace, monospace;
 }
+
+.badge-ok { color: var(--green); border-color: #065f46; }
+.badge-warn { color: var(--amber); border-color: #92400e; }
+.badge-bad { color: var(--red); border-color: #7f1d1d; }

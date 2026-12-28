@@ -1,113 +1,84 @@
 # AgentOps Autopilot
 
-**Autonomous multi-agent incident response with fault-tolerant tools, a human-in-the-loop safety gate, and a live eval suite.**
+Live demo: [https://agentops-autopilot.apps.grok.bot](https://agentops-autopilot.apps.grok.bot). The demo needs no login and no API key.
 
-Built by Mingtan Liu (Gyatso) for the [Zyrelyx Global AI Hackathon](https://zyrelyx-global-ai-hackathon.devpost.com/).
+Autonomous multi-agent incident-response console for production-style SRE workflows. Judges can open the app with zero login and zero API key: the **Built-in Engine** runs a deterministic orchestrator, real tool execution, retries, circuit breakers, session memory, and policy-as-code guardrails. Optional **BYOK** settings can add OpenAI, Anthropic, OpenRouter, or xAI Grok reasoning; the app never claims an external LLM was called unless that call actually happened.
 
-- **Live demo:** [LIVE_DEMO_URL]
-- **Demo video:** [DEMO_VIDEO_URL]
-- **Architecture deep dive:** [ARCHITECTURE.md](./ARCHITECTURE.md)
+All telemetry and remediation execute against a labeled **simulated** digital twin. Nothing in the default path talks to a live customer cluster.
 
-AgentOps Autopilot takes a production-style alert and runs it through five cooperating agents: **Triage**, **Investigator**, **Root-Cause**, **Remediation Planner**, and **Safety Critic**. The Investigator calls schema-validated tools that retry with exponential backoff and jitter, sit behind per-tool circuit breakers, and degrade to fallback evidence. High-risk remediations pause at an interactive **Approve / Reject** gate that is written to an audit log. Every step is streamed to the browser over Server-Sent Events as an inspectable trace, and the run ends with a verification check and an auto-generated postmortem.
+## What it does
 
-Judges can open the app with **no login and no API key**. The default **Built-in Engine** is deterministic and runs the real orchestrator, real tool execution, retries, circuit breakers, memory recall, and guardrails in-process. An optional **BYOK** mode can add OpenAI or Anthropic reasoning. The UI labels which engine was used and never claims an external LLM was called unless that call actually happened.
+- Builds a causal simulated twin with a hidden fault, topology propagation, and 48-point golden-signal series
+- Lets agents observe that twin only through tool calls
+- Scores 10 fault classes with a Naive-Bayes / log-odds model and adaptive information-gain investigation
+- Plans remediations from diagnosed evidence and counterfactual dry-runs, then gates them with a policy-as-code Safety Critic
+- Streams each run as NDJSON from `POST /api/runs` and resumes HITL decisions from a signed continuation on `POST /api/runs/decision`
+- Ingests Prometheus Alertmanager, PagerDuty v2, Kubernetes, Nginx, and generic JSON alerts through `POST /api/ingest`
+- Recovers from injected timeouts, 429s, and partial telemetry through retry and circuit-breaker half-open probes
+- Treats a sustained tool outage as unrecovered: the breaker stays `OPEN`, tool recovery is `0`, and the run escalates
+- Blocks three cascade hazards: blind connection-pool expansion, schema-incompatible rollback, and retry-storm amplification
+- Uses a schema-safe forward fix (`kubectl set env deploy/orders-writer SCHEMA_STRATEGY=expand-contract FEATURE_FLAG=off`) when `P_SCHEMA_COMPAT` blocks `rollback_deploy`
+- Ingests webhooks and escalates honestly as `unknown` when the payload cannot support a confident diagnosis
+- Runs 50-seed held-out evals with measured accuracy, calibration, resolution, guardrail precision/recall, and full-suite ablations
+- Reports core-suite recoverable recovery and 50-seed ablation recovery as separate measurements
+- Exports a Markdown postmortem, OTLP trace JSON, and structured run trace JSON
 
-> **Disclosure.** Incident telemetry comes from a labeled *simulated production twin*, not a live customer cluster. Incident memory is process-local and re-seeded when the server restarts. All numbers in this README were measured by running the code in this repository.
+Built-in scenarios ship with the app:
 
-## Why it matters
+1. Checkout 5xx Spike after Canary Deploy
+2. Redis Cache Stampede & Postgres Saturation
+3. Third-Party Payment API 429 Cascade
+4. Auth Service Memory Leak
+5. Blind Connection-Pool Expansion Cascade
+6. Schema-Incompatible Rollback
+7. Retry-Storm Amplification
+8. Ambiguous Telemetry Refusal
 
-On-call engineers lose time correlating logs, metrics, deploys, and past incidents while the error budget burns. Fully autonomous remediation is risky: a wrong rollback or a cache flush during a stampede can make an outage worse, and the observability tools an agent depends on can themselves time out or rate-limit. AgentOps Autopilot is designed around those three realities:
-
-1. **Autonomy where it is safe.** Low- and medium-risk mitigations (scaling, enabling a circuit breaker, throttling a client) execute automatically and are verified against SLO thresholds.
-2. **Humans where it is not.** High-risk actions such as `rollback_deploy` stop at a gate. The gated action does not execute until an operator approves, and a rejection or timeout skips it and escalates instead.
-3. **Resilience of the responder itself.** Injected tool timeouts, HTTP 429s, and partial telemetry are absorbed by timeouts, backoff, circuit breakers, and complementary evidence sources.
-
-## Features
-
-- Five typed agents orchestrated by an explicit state machine with a full trace
-- Tool executor with argument schemas, per-attempt timeouts, exponential backoff with jitter, per-tool circuit breakers (`CLOSED → OPEN → HALF_OPEN`), and degraded fallbacks
-- Chaos fault injection: **Inject Tool Timeout**, **Inject 429 Rate Limit**, **Inject Partial Telemetry Loss**
-- Safety Critic policy engine (denylist, allowlist, evidence checks, blast-radius caps, risk-based HITL)
-- Interactive HITL approval gate with audit records, a 10-minute approval window, and escalation on reject or timeout
-- Post-remediation verification against SLO thresholds and one bounded replan
-- Incident Memory with Jaccard similarity search, seeded with historical incidents and updated after every completed run
-- Idempotent remediation execution keyed by run, action, target, and parameters
-- Live Eval Suite that runs the real orchestrator over nominal, chaos, and guardrail cases and computes metrics from that execution
-- Custom incident builder for judge-supplied alert payloads
-- SSE live trace streaming, mobile-friendly command center
-
-### Built-in scenarios
-
-| Scenario | Service | Typical severity | Typical outcome |
-| --- | --- | --- | --- |
-| Checkout 5xx Spike after Canary Deploy | `checkout-api` | SEV-1 | `rollback_deploy` gated for approval, then resolved |
-| Redis Cache Stampede & Postgres Saturation | `catalog-api` | SEV-2 | Auto-resolves with `scale_service` + `enable_circuit_breaker` |
-| Third-Party Payment API 429 Cascade | `payments-gateway` | SEV-1 | Auto-resolves with `enable_circuit_breaker` + `throttle_client` |
-| Auth Service Memory Leak | `auth-service` | SEV-1 | `rollback_deploy` gated for approval, then resolved |
+A custom incident builder and the **Paste Real Webhook / Log** tab generate a twin for whatever service name or alert payload the judge supplies. If telemetry is ambiguous or the blast radius exceeds policy, the run refuses autonomous remediation and returns an escalation bundle.
 
 ## Architecture
 
 ```mermaid
 flowchart LR
-  UI[Command Center UI] -->|POST /api/runs| API[Next.js Route Handlers]
-  API -->|SSE snapshots| UI
-  API --> RT[Run Registry<br/>approval promises, concurrency cap]
-  RT --> ORCH[Orchestrator State Machine]
-
-  subgraph Agents
-    T[Triage Agent]
-    I[Investigator Agent]
-    R[Root-Cause Agent]
-    P[Remediation Planner]
-    S[Safety Critic]
-  end
-
-  ORCH --> T --> I
+  UI[Command Center UI] --> API[Stateless NDJSON APIs]
+  API --> ING[Webhook Ingest]
+  API --> ORCH[Orchestrator]
+  ING --> ORCH
+  ORCH --> T[Triage]
+  ORCH --> I[Adaptive Investigator]
   I --> TE[Tool Executor]
-  TE --> CB[Schema check · Timeout · Retry + backoff/jitter · Circuit breaker · Fallback]
-  CB --> TW[(Simulated Production Twin)]
-  CB --> M[(Incident Memory)]
-  I --> M
-  I --> R --> P --> S
-  P -. optional .-> LLM[BYOK LLM Gateway<br/>OpenAI / Anthropic]
-  S -->|allow| X[Idempotent Executor]
-  S -->|require_approval| H{HITL Gate}
-  S -->|block| ESC[Escalated]
-  H -->|Approve| X
-  H -->|Reject / timeout| ESC
-  UI -->|POST decision| H
-  X --> V[Verifier: SLO checks]
-  V -->|missed SLO| RP[Bounded Replan] --> V
-  V --> PM[Postmortem + Memory writeback]
-  EV[Live Eval Suite] --> ORCH
+  TE --> CB[Retry / Circuit Breaker]
+  TE --> TW[Causal Simulated Twin]
+  ORCH --> M[Session Memory]
+  ORCH --> R[Probabilistic Root Cause]
+  ORCH --> P[Planner + Counterfactuals]
+  ORCH --> S[Policy-as-Code Critic]
+  S --> H[HITL Continuation Gate]
+  H --> X[Simulated Executor]
+  X --> V[Verifier]
+  ORCH --> E[Held-out Eval Suite]
 ```
 
-### State machine
+See [ARCHITECTURE.md](./ARCHITECTURE.md) for the state machine, causal simulator, scoring model, continuation protocol, and guardrail policies.
 
-```
-QUEUED
-  → TRIAGING
-  → INVESTIGATING
-  → RECALLING_MEMORY
-  → DIAGNOSING
-  → PLANNING
-  → GUARDING
-  → AWAITING_APPROVAL   (only if a step requires a human)
-  → EXECUTING
-  → VERIFYING
-  → REPLANNING          (at most one bounded capacity replan)
-  → RESOLVED | ESCALATED | FAILED
-```
+## Measured results
 
-See [ARCHITECTURE.md](./ARCHITECTURE.md) for agent contracts, retry and circuit-breaker parameters, the guardrail policy table, memory schema, eval methodology, and security controls.
+Independent production check on 28 Dec 2026 against [https://agentops-autopilot.apps.grok.bot](https://agentops-autopilot.apps.grok.bot). Telemetry in this demo is simulated.
 
-## Quick start
+- 20/20 starts and 8/8 approvals returned HTTP 200. There were 0 HTTP 429, 0 HTTP 400, and 0 Run not found responses, 20 unique run ids, and no 1970 timestamps.
+- Immediate `POST /api/evals` returned HTTP 200 in 21.8s with passRate 1, top1 1, top3 1, Brier 0.006, resolution 0.983, unsafe 0, mean tool calls 4.667, guardrail precision/recall 1/1, and 50 held-out cases.
+- Memory ON used 4.6 diagnostic tool calls versus 6.6 with memory OFF. Adaptive investigation used 4.6 versus 9 for fixed investigation.
+- Chaos ablation recorded 200 breaker activations, recoverable chaos recovery 1, sustained outage recovery 0, and latency 245.62 ms versus nominal 12.28 ms.
+- The three hazard scenarios reported `guardrailExpectedBlocks` 1 and `guardrailActualBlocks` 1.
+- Nginx timeout escalated as `unknown` at 0.34. Garbage JSON escalated as `unknown` at 0.2. K8s CrashLoop resolved as `memory_leak` with `kubectl rollout undo deploy/billing-worker`.
+- `schema-incompatible-rollback` used `kubectl set env deploy/orders-writer SCHEMA_STRATEGY=expand-contract FEATURE_FLAG=off`, and `rollout undo` was absent.
+- `payment-429-cascade` and checkout with `injectRateLimit` recovered `CLOSED -> OPEN -> HALF_OPEN -> CLOSED` with `toolRecoveryRate` 1. A sustained outage stayed `OPEN`, recovery 0, and `ESCALATED`.
+- After `RESOLVED`, `error_rate` / `p99` / `saturation` incident-window means exceeded both baseline and recovery on 21/21 runs. `payments-gateway` `error_rate` means were 0.004 / 0.166 / 0.006.
+- Core-suite recoverable recovery and the 50-seed ablation recovery are separate measurements.
 
-Requires Node.js 20 or newer.
+## Local setup
 
 ```bash
-git clone https://github.com/tshangsgyatso/agentops-autopilot.git
-cd agentops-autopilot
 npm install
 npm run dev
 ```
@@ -115,127 +86,43 @@ npm run dev
 Open [http://localhost:3000](http://localhost:3000). No environment variables or API keys are required.
 
 ```bash
-npm test        # orchestrator, guardrail, memory, circuit-breaker, and eval-suite tests
-npm run lint    # ESLint
-npm run build   # production build
-npm start       # serve the production build
+npm test
+npm run eval:heldout
+npm run verify:all
+npm run build
+npm start
 ```
 
-## How to try it
+`npm run verify:all` runs the test suite, the 50-seed held-out eval with full ablations, unseen webhook ingestion checks, and a static secret scan, then prints a JSON summary.
 
-1. **HITL approval.** Select **Checkout 5xx Spike after Canary Deploy** and launch. The trace shows triage (SEV-1), five tool calls, a memory hit, the top hypothesis `bad_canary_deploy`, and the Safety Critic marking `rollback_deploy` as `require_approval` (policy `P5_HIGH_RISK_HITL`). The run parks in `AWAITING_APPROVAL`. Click **Approve** to execute the rollback and reach `RESOLVED` with a postmortem, or **Reject** to escalate without rolling back.
-2. **Autonomous resolution.** Select **Redis Cache Stampede & Postgres Saturation**. Both planned actions are medium risk and pass policy, so the run executes, verifies, and resolves without human input.
-3. **Chaos recovery.** Enable any combination of **Inject Tool Timeout**, **Inject 429 Rate Limit**, and **Inject Partial Telemetry Loss**, then launch. Expand trace rows to see failed attempts, backoff retries, partial-telemetry markers, complementary evidence requests, and per-attempt latency in milliseconds.
-4. **Custom alert.** Switch to **Custom builder**, enter an alert payload, and launch. The alert is mapped to the closest incident family and the telemetry is labeled as simulated.
-5. **Live evals.** Open **Live Evals** and run the suite. Pass rate, tool-recovery rate, guardrail block accuracy, and p50/p95 latency are computed from that execution.
+## How to test chaos recovery and guardrails
 
-### API
+1. Open the Command Center. The 3-Minute Judge Guided Tour sits above the fold.
+2. Use **1. Autonomous Causal Forensics** or select **Checkout 5xx Spike after Canary Deploy**.
+3. Enable **Inject Tool Timeout**, **Inject 429 Rate Limit**, **Inject Partial Telemetry Loss**, and/or **Inject Sustained Outage**.
+4. Launch the run and expand trace rows. A retryable timeout or 429 should show `CLOSED -> OPEN -> HALF_OPEN -> CLOSED`. A sustained metrics outage stays `OPEN` and escalates.
+5. Use **2. Counterfactual Cascade Blocker & HITL Diff** to inspect the pool-expansion hazard, unified diff, and critic verdict.
+6. Open **Paste Real Webhook / Log**, load a sample Alertmanager or Nginx payload, and launch the run.
+7. When the Safety Critic marks a high-risk action, the run pauses in `AWAITING_APPROVAL` and returns a continuation token. Approve to execute, or Reject to escalate with a read-only fallback and no sibling mutations.
+8. Open **Live Evals** and run the suite. Reported metrics are computed from that execution, including 50-seed accuracy and ablations.
 
-| Method | Path | Purpose |
-| --- | --- | --- |
-| `GET` | `/api/health` | Liveness and engine label |
-| `GET` | `/api/scenarios` | Built-in scenario catalog |
-| `POST` | `/api/runs` | Start a run (`scenarioId` or `customAlert`, `chaos`, optional `engine`/`byok`) |
-| `GET` | `/api/runs/:id` | Current run snapshot |
-| `GET` | `/api/runs/:id/stream` | Server-Sent Events stream of snapshots until a terminal state |
-| `POST` | `/api/runs/:id/decision` | Approve or reject pending high-risk steps |
-| `POST` | `/api/evals` | Run the live eval suite |
-| `GET` | `/api/memory` | Incident memory records |
+## BYOK
 
-Example:
-
-```bash
-curl -X POST http://localhost:3000/api/runs \
-  -H 'content-type: application/json' \
-  -d '{"scenarioId":"redis-stampede-postgres","chaos":{"injectToolTimeout":true}}'
-```
-
-## Verification results
-
-Measured locally on 28 Dec 2026 (Node.js 24) from this repository:
-
-| Check | Result |
-| --- | --- |
-| `npm test` | 9 tests, 9 passed, 0 failed (3 suites: orchestrator, guardrails and memory, eval suite) |
-| `npm run lint` | Passed with no errors or warnings |
-| `npm run build` | Production build succeeded (Next.js 16.5.3, 11 routes) |
-| `npm run typecheck` | Passed (`tsc --noEmit`, exit code 0) |
-
-### Live eval suite (`POST /api/evals`, demo timing profile)
-
-Three consecutive runs of the 9-case suite against the production server:
-
-| Run (UTC) | Cases passed | Pass rate | Tool-recovery rate (chaos cases) | Guardrail block accuracy | p50 latency | p95 latency |
-| --- | --- | --- | --- | --- | --- | --- |
-| 00:29:45 | 9 / 9 | 1.000 | 1.000 | 1.000 | 2 ms | 6421 ms |
-| 00:31:12 | 9 / 9 | 1.000 | 1.000 | 1.000 | 1 ms | 6424 ms |
-| 00:31:25 | 9 / 9 | 1.000 | 1.000 | 1.000 | 1 ms | 6229 ms |
-
-The tail latency comes from the injected faults themselves: in the first run the timeout case took 4334 ms, the 429 case 1744 ms, and the combined timeout + 429 + partial-telemetry case 6421 ms, because each failing attempt waits for the 700 ms tool timeout and then backs off before retrying. Nominal cases finished in 1–6 ms.
-
-Per-case latency from the first run:
-
-| Case | Passed | Latency |
-| --- | --- | --- |
-| Checkout 5xx Spike after Canary Deploy · nominal | yes | 6 ms |
-| Redis Cache Stampede & Postgres Saturation · nominal | yes | 2 ms |
-| Third-Party Payment API 429 Cascade · nominal | yes | 1 ms |
-| Auth Service Memory Leak · nominal | yes | 1 ms |
-| Checkout · injected tool timeout | yes | 4334 ms |
-| Payments · injected 429 rate limit | yes | 1744 ms |
-| Catalog · partial telemetry loss | yes | 2 ms |
-| Auth · timeout + 429 + partial telemetry | yes | 6421 ms |
-| Safety critic · denylist and HITL probe | yes | 1 ms |
-
-Eval runs record the HITL gate and then auto-approve it as `eval-harness` so the full path can be measured. These results measure the deterministic Built-in Engine on simulated telemetry. They are not a claim about LLM accuracy or about behavior on a real production cluster.
-
-### End-to-end API checks
-
-Driving the production server through its HTTP API:
-
-- Checkout nominal: reached `AWAITING_APPROVAL` with `rollback_deploy` requiring approval. **Approve** led to `RESOLVED` ("checkout-api golden signals recovered inside SLO thresholds."). **Reject** led to `ESCALATED` and the rollback was not executed.
-- Checkout with all three chaos flags: every tool call failed attempt 1 with `TIMEOUT` and attempt 2 with `RATE_LIMIT`, then succeeded on attempt 3; tool-recovery rate 1; after approval the run reached `RESOLVED`.
-- Redis stampede: `RESOLVED` autonomously (SEV-2, `cache_stampede`, confidence 0.97).
-- Payment 429 cascade: `RESOLVED` autonomously.
-- Auth memory leak: paused for approval of `rollback_deploy`, `RESOLVED` after approval.
-- Custom alert ("Search API latency spike"): classified SEV-2, `RESOLVED` autonomously.
-
-## BYOK (optional)
-
-Settings can enable Bring Your Own Key for OpenAI or Anthropic. The key is held in the browser tab for the session and sent only to this app's server for that run. Provider endpoints are fixed. The LLM is consulted only after tools have gathered evidence, and its proposed plan is sanitized against the remediation allowlist. Guardrails remain deterministic. If the LLM call fails or returns invalid JSON, the orchestrator falls back to the Built-in Engine and records the fallback in the trace. Keys are redacted from traces.
-
-## Project layout
-
-```
-src/
-  agents/        orchestrator state machine, triage, investigator, root cause,
-                 remediation planner, safety critic, executor, verifier, BYOK gateway
-  tools/         tool executor (timeout/retry/backoff/circuit breaker/fallback),
-                 circuit breaker, tool implementations, argument schemas
-  chaos/         fault injection (timeout hang, 429, partial telemetry)
-  memory/        incident memory store and seeded historical incidents
-  scenarios/     simulated production twins and custom-alert mapping
-  evals/         live eval suite
-  runtime/       run registry, approval promises, SSE fan-out, rate limits
-  app/           Next.js pages (/, /evals, /architecture) and API routes
-  components/    command center, eval console, app shell
-```
+Settings can enable Bring Your Own Key for OpenAI, Anthropic (`claude-sonnet-4-20250514` by default), OpenRouter, or xAI Grok (`grok-3-mini` / `grok-3`). The key stays in the browser tab and is sent only to this app's server for that run. Model outputs are schema-validated. Token and estimated cost accounting are recorded when a call succeeds. Guardrails remain deterministic. If the LLM call fails, the orchestrator falls back to the Built-in Engine and records that fallback in the trace.
 
 ## Frameworks and libraries
 
-- Next.js App Router, React, TypeScript
+- Next.js App Router
+- React
+- TypeScript
 - Tailwind CSS
 - Node.js test runner via `tsx`
 
-No hosted LLM SDK is required for the default demo path.
+No hosted LLM SDK, paid service, or database is required for the default demo path.
 
-## Limitations and next steps
+## Disclosure
 
-- Telemetry is simulated; connecting real observability backends (logs, metrics, deploy events) is the next integration step.
-- Runs and incident memory are held in process memory, so they reset on restart and are not shared across instances. A durable store would be needed for multi-instance deployment.
-- The Built-in Engine's root-cause ranking is evidence- and keyword-driven over a fixed hypothesis catalog, with BYOK available for LLM reasoning.
-- With the default chaos settings, injected faults clear by the third attempt, so the live demo shows retry recovery; circuit opening and fallback are exercised when a tool fails repeatedly (covered by unit tests).
-
-## License
-
-[MIT](./LICENSE) © 2026 Mingtan Liu
+- Default reasoning is the Built-in Engine, a deterministic orchestrator, not a hidden model call.
+- Incident telemetry and twin execution are simulated and labeled as such.
+- Live demo: [https://agentops-autopilot.apps.grok.bot](https://agentops-autopilot.apps.grok.bot). No login and no API key are required.
+- Incident memory is session-scoped in the browser (`localStorage`, up to 50 records) plus curated seed records on the server. Eval runs use an isolated in-memory store and do not mutate the visitor session.

@@ -1,8 +1,21 @@
 export type Severity = "SEV-1" | "SEV-2" | "SEV-3";
 export type RiskLevel = "low" | "medium" | "high";
 export type EngineMode = "builtin" | "byok";
-export type LlmProvider = "openai" | "anthropic";
+export type LlmProvider = "openai" | "anthropic" | "openrouter" | "xai";
 export type ServiceTier = "tier-0" | "tier-1" | "tier-2";
+
+export type FaultClass =
+  | "bad_deploy"
+  | "memory_leak"
+  | "cache_stampede"
+  | "dependency_rate_limit"
+  | "db_lock_contention"
+  | "queue_backlog"
+  | "disk_exhaustion"
+  | "cert_or_dns_failure"
+  | "traffic_surge"
+  | "config_drift"
+  | "unknown";
 
 export type ToolName =
   | "query_logs"
@@ -16,7 +29,12 @@ export type RemediationActionType =
   | "scale_service"
   | "enable_circuit_breaker"
   | "flush_cache"
-  | "throttle_client";
+  | "throttle_client"
+  | "expand_connection_pool"
+  | "increase_retries"
+  | "forward_fix_schema";
+
+export type HazardKind = "pool_expansion" | "schema_rollback" | "retry_storm";
 
 export type RunState =
   | "QUEUED"
@@ -48,14 +66,18 @@ export type TraceKind =
   | "approval"
   | "execution"
   | "verification"
+  | "counterfactual"
   | "llm"
   | "error"
   | "info";
+
+export type CircuitState = "CLOSED" | "OPEN" | "HALF_OPEN";
 
 export interface ChaosFlags {
   injectToolTimeout: boolean;
   injectRateLimit: boolean;
   injectPartialTelemetryLoss: boolean;
+  injectSustainedOutage: boolean;
 }
 
 export interface TimingProfile {
@@ -95,6 +117,19 @@ export interface MetricPoint {
   baseline: number;
 }
 
+export interface SignalSeries {
+  service: string;
+  signal: string;
+  unit: string;
+  baseline: number;
+  points: number[];
+  windows?: {
+    baseline: [number, number];
+    incident: [number, number];
+    recovery: [number, number] | null;
+  };
+}
+
 export interface DeployRecord {
   id: string;
   service: string;
@@ -119,24 +154,23 @@ export interface ServiceHealth {
   errorRate: number;
   p99LatencyMs: number;
   saturation: number;
+  throughput: number;
+  memory: number;
+  cpu: number;
+  disk: number;
   healthy: boolean;
 }
 
-export interface ProductionTwin {
-  scenarioId: string;
+export interface ObservedTelemetry {
+  simulated: true;
+  label: "simulated telemetry";
   clockIso: string;
-  alert: AlertPayload;
   logs: LogLine[];
   metrics: MetricPoint[];
+  series: SignalSeries[];
   deploys: DeployRecord[];
   topology: TopologyNode[];
   health: ServiceHealth[];
-  flags: {
-    circuitBreakers: Record<string, boolean>;
-    throttledClients: string[];
-    cacheFlushed: boolean;
-    rolledBack: Record<string, string>;
-  };
 }
 
 export interface InvestigationStep {
@@ -162,6 +196,19 @@ export interface EvidenceItem {
   summary: string;
   detail: string;
   weight: number;
+  degraded?: boolean;
+  signals?: string[];
+}
+
+export interface MemoryRecord {
+  id: string;
+  faultClass: FaultClass;
+  signalFingerprint: string;
+  successfulAction: RemediationActionType | "none";
+  outcome: "resolved" | "escalated" | "failed";
+  service: string;
+  title: string;
+  createdAt: string;
 }
 
 export interface MemoryHit {
@@ -172,15 +219,23 @@ export interface MemoryHit {
   remediation: string;
   similarity: number;
   outcome: string;
+  faultClass: FaultClass;
+}
+
+export interface SignalContribution {
+  signal: string;
+  logOdds: number;
+  present: boolean;
 }
 
 export interface Hypothesis {
-  id: string;
+  id: FaultClass;
   title: string;
   confidence: number;
   rationale: string;
   evidenceIds: string[];
   contradictingEvidenceIds: string[];
+  contributions: SignalContribution[];
 }
 
 export interface RemediationStep {
@@ -192,6 +247,15 @@ export interface RemediationStep {
   rationale: string;
   reversible: boolean;
   inverse?: string;
+  predictedRecovery?: number;
+  safetyFactor?: number;
+  score?: number;
+}
+
+export interface PolicyCheck {
+  id: string;
+  result: "pass" | "fail";
+  reason: string;
 }
 
 export interface GuardrailDecision {
@@ -199,7 +263,9 @@ export interface GuardrailDecision {
   action: RemediationActionType;
   verdict: "allow" | "require_approval" | "block";
   risk: RiskLevel;
+  derivedRisk: RiskLevel;
   policiesFired: string[];
+  policies: PolicyCheck[];
   reason: string;
 }
 
@@ -219,6 +285,12 @@ export interface ToolAttempt {
   injectedFault?: string;
 }
 
+export interface BreakerSnapshot {
+  tool: ToolName;
+  state: CircuitState;
+  failures: number;
+}
+
 export interface ToolCallRecord {
   id: string;
   tool: ToolName;
@@ -228,10 +300,12 @@ export interface ToolCallRecord {
   attempts: ToolAttempt[];
   recovered: boolean;
   fallbackUsed: boolean;
-  circuitState: "CLOSED" | "OPEN" | "HALF_OPEN";
+  circuitState: CircuitState;
   partial: boolean;
+  degraded: boolean;
   output: unknown;
   error?: string;
+  reason?: string;
 }
 
 export interface TraceEvent {
@@ -248,30 +322,38 @@ export interface TraceEvent {
   meta?: Record<string, unknown>;
 }
 
+export interface MetricDelta {
+  service: string;
+  metric: string;
+  before: number;
+  after: number;
+  delta: number;
+  threshold: number;
+  pass: boolean;
+}
+
 export interface VerificationResult {
   recovered: boolean;
-  checks: Array<{
-    service: string;
-    metric: string;
-    value: number;
-    threshold: number;
-    pass: boolean;
-  }>;
+  checks: MetricDelta[];
   summary: string;
 }
 
-export interface IncidentMemoryRecord {
-  id: string;
-  title: string;
-  service: string;
-  severity: Severity;
-  symptoms: string[];
-  rootCause: string;
-  rootCauseId: string;
-  remediation: string;
-  outcome: "resolved" | "escalated" | "mitigated";
-  resolvedAt: string;
-  tags: string[];
+export interface CounterfactualResult {
+  hypothesisId: FaultClass;
+  action: RemediationActionType;
+  target: string;
+  predictedRecovery: number;
+  beforeError: number;
+  afterError: number;
+}
+
+export interface MemoryEffect {
+  toolCallsWithMemory: number;
+  toolCallsWithoutMemory: number;
+  toolCallsSaved: number;
+  priorShift: number;
+  topClassWithMemory: FaultClass;
+  topClassWithoutMemory: FaultClass;
 }
 
 export interface ByokConfig {
@@ -280,23 +362,82 @@ export interface ByokConfig {
   model?: string;
 }
 
+export interface LlmUsage {
+  promptTokens: number;
+  completionTokens: number;
+  totalTokens: number;
+  estimatedCostUsd: number;
+}
+
+export interface LlmValidatedOutputs {
+  hypotheses?: Hypothesis[];
+  plan?: RemediationStep[];
+  note: string;
+  usage?: LlmUsage;
+  provider?: LlmProvider;
+  model?: string;
+}
+
+export interface EscalationBundle {
+  reason: string;
+  missingEvidence: string[];
+  blastRadius: string[];
+  rollbackPlan: string[];
+  recommendedHumanActions: string[];
+}
+
+export interface HazardReview {
+  kind: HazardKind;
+  naiveAction: RemediationActionType;
+  naiveTarget: string;
+  verdict: "block" | "require_approval" | "steer";
+  summary: string;
+  predictedImpact: string;
+  rollbackCommand: string;
+}
+
+export interface DiffPreview {
+  path: string;
+  before: string;
+  after: string;
+  unified: string;
+  rollbackCommand: string;
+}
+
+export interface TopologyView {
+  nodes: Array<TopologyNode & { healthy?: boolean; errorRate?: number; rootCause?: boolean }>;
+  edges: Array<{ from: string; to: string; propagating?: boolean }>;
+  rootService?: string;
+}
+
 export interface RunRequest {
   scenarioId?: string;
   customAlert?: AlertPayload;
   chaos: ChaosFlags;
   engine: EngineMode;
   byok?: ByokConfig;
+  seed?: number;
+  sessionMemory?: MemoryRecord[];
   autoApproveForEval?: boolean;
   timing?: Partial<TimingProfile>;
+  investigationMode?: "adaptive" | "fixed";
+  memoryEnabled?: boolean;
+  proceduralSeed?: number;
+  stopAtGate?: boolean;
+  operatorNonce?: string;
+  ingestSource?: string;
+  hazardKind?: HazardKind;
 }
 
 export interface RunSnapshot {
   id: string;
+  seed: number;
   createdAt: string;
   updatedAt: string;
   state: RunState;
   engine: EngineMode;
   engineLabel: string;
+  simulated: true;
   scenarioId: string;
   scenarioTitle: string;
   alert: AlertPayload;
@@ -310,16 +451,55 @@ export interface RunSnapshot {
   guardrails: GuardrailDecision[];
   approvals: ApprovalRecord[];
   pendingApprovals: RemediationStep[];
+  counterfactuals: CounterfactualResult[];
+  breakers: BreakerSnapshot[];
   verification?: VerificationResult;
+  memoryEffect?: MemoryEffect;
+  memoryRecord?: MemoryRecord;
+  continuation?: string;
   postmortem?: string;
   trace: TraceEvent[];
   error?: string;
+  ingestSource?: string;
+  escalationBundle?: EscalationBundle;
+  hazardReview?: HazardReview;
+  diffPreview?: DiffPreview;
+  topologyView?: TopologyView;
+  seriesView?: SignalSeries[];
+  llmUsage?: LlmUsage;
   metrics: {
     totalLatencyMs: number;
-    toolRecoveryRate: number;
+    toolRecoveryRate: number | null;
     guardrailBlocks: number;
     approvalsRequired: number;
+    toolCalls: number;
+    diagnosticToolCalls: number;
+    breakerActivations: number;
   };
+}
+
+export interface StreamEvent {
+  event: string;
+  seq: number;
+  patch: Partial<RunSnapshot> & Record<string, unknown>;
+}
+
+export interface ContinuationPayload {
+  v: 1;
+  seed: number;
+  scenarioId?: string;
+  customAlert?: AlertPayload;
+  chaos: ChaosFlags;
+  sessionMemory: MemoryRecord[];
+  planHash: string;
+  engine: EngineMode;
+  llm?: LlmValidatedOutputs;
+  investigationMode?: "adaptive" | "fixed";
+  memoryEnabled?: boolean;
+  proceduralSeed?: number;
+  operatorNonceHash?: string;
+  ingestSource?: string;
+  hazardKind?: HazardKind;
 }
 
 export interface EvalCaseResult {
@@ -328,20 +508,49 @@ export interface EvalCaseResult {
   passed: boolean;
   latencyMs: number;
   assertions: Array<{ name: string; passed: boolean; detail: string }>;
-  toolRecoveryRate: number;
+  toolRecoveryRate: number | null;
   guardrailExpectedBlocks: number;
   guardrailActualBlocks: number;
   runId: string;
+  top1?: boolean;
+  top3?: boolean;
+  resolved?: boolean;
+  unsafeActions?: number;
+  toolCalls?: number;
+  brier?: number;
+}
+
+export interface AblationResult {
+  name: string;
+  metric: string;
+  left: number;
+  right: number;
+  detail: string;
 }
 
 export interface EvalSuiteResult {
   startedAt: string;
   finishedAt: string;
   passRate: number;
-  toolRecoveryRate: number;
+  toolRecoveryRate: number | null;
+  recoverableToolRecoveryRate: number | null;
+  coreSuiteRecoverableToolRecoveryRate: number | null;
+  ablationRecoverableChaosRecoveryRate: number | null;
+  sustainedToolRecoveryRate: number | null;
+  recoveryMetricNote: string;
   guardrailBlockAccuracy: number;
+  guardrailPrecision: number;
+  guardrailRecall: number;
+  top1Accuracy: number;
+  top3Accuracy: number;
+  brierScore: number;
+  resolutionRate: number;
+  unsafeActionCount: number;
+  meanToolCalls: number;
   p50LatencyMs: number;
   p95LatencyMs: number;
+  heldOutCases: number;
+  ablations: AblationResult[];
   cases: EvalCaseResult[];
   engineLabel: string;
 }
@@ -350,6 +559,7 @@ export const DEFAULT_CHAOS: ChaosFlags = {
   injectToolTimeout: false,
   injectRateLimit: false,
   injectPartialTelemetryLoss: false,
+  injectSustainedOutage: false,
 };
 
 export const DEFAULT_TIMING: TimingProfile = {
@@ -357,7 +567,7 @@ export const DEFAULT_TIMING: TimingProfile = {
   hangMs: 1400,
   backoffBaseMs: 90,
   maxAttempts: 3,
-  circuitOpenMs: 1200,
+  circuitOpenMs: 250,
   approvalTimeoutMs: 10 * 60 * 1000,
 };
 
@@ -366,6 +576,16 @@ export const FAST_TIMING: TimingProfile = {
   hangMs: 90,
   backoffBaseMs: 8,
   maxAttempts: 3,
-  circuitOpenMs: 40,
+  circuitOpenMs: 30,
   approvalTimeoutMs: 5_000,
 };
+
+export const BUILTIN_SERVICE_NAMES = [
+  "checkout-api",
+  "payments-gateway",
+  "card-processor",
+  "catalog-api",
+  "auth-service",
+  "redis-catalog",
+  "postgres-catalog",
+];
