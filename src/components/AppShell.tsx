@@ -21,7 +21,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             </div>
             <div className="min-w-0">
               <div className="text-sm font-semibold tracking-wide">AgentOps Autopilot</div>
-              <div className="hidden text-xs text-[#94a3b8] sm:block">SRE incident console · Built-in Engine by default</div>
+              <div className="hidden text-xs text-[#94a3b8] sm:block">SRE incident console · hosted model when configured</div>
             </div>
           </div>
           <nav className="flex items-center gap-1">

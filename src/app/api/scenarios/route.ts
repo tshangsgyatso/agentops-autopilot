@@ -6,7 +6,7 @@ import { TOOL_SCHEMAS } from "@/tools/schemas";
 export async function GET() {
   await connection();
   return Response.json({
-    engineLabel: "Built-in Engine (deterministic, no external LLM call)",
+    engineLabel: "Hosted model with Built-in Engine fallback",
     simulated: true,
     scenarios: listScenarioSummaries(),
     tools: Object.values(TOOL_SCHEMAS),

@@ -2,9 +2,9 @@
 
 ## Goals
 
-The system is a modular incident-response runtime. Each agent has a typed contract, tools have schemas, and every transition is written to an inspectable trace. The default path is keyless and deterministic: a seeded PRNG drives jitter, telemetry noise, and IDs so a continuation replay on another process produces the same plan.
+The system is a modular incident-response runtime. Each agent has a typed contract, tools have schemas, and every transition is written to an inspectable trace. The default judge path is keyless. After tools collect evidence, the app tries to have Cloudflare Workers AI propose hypotheses and a plan through the separately deployed proxy at `AGENTOPS_AI_PROXY_URL`, once the Turnstile check has produced a ticket. That output is schema-validated and written to the trace, and each trace step names the engine that produced it. A hosted call happens only after the server exchanges a Cloudflare Turnstile token for a short-lived proxy ticket. If that human check or the model call does not succeed, the run falls back to the Built-in Engine and labels that fallback. The app has no direct Cloudflare API token path. A seeded PRNG still drives jitter, telemetry noise, and IDs. Continuation replay reuses the stored model plan so approval does not call the model again.
 
-Live demo: [https://agentops-autopilot.apps.grok.bot](https://agentops-autopilot.apps.grok.bot). The demo needs no login and no API key. The default engine is deterministic, and all telemetry is simulated.
+Live demo: [https://agentops-autopilot.apps.grok.bot](https://agentops-autopilot.apps.grok.bot). The demo needs no login and no visitor API key. The Built-in Engine remains the eval baseline and the automatic fallback. All telemetry is simulated. On 30 Dec 2026 at 16:20 GMT the published URL returned ETag `W/"9977fe557cc667b94f55650f50da401f"`, and `/api/health` reported `engine: "Hosted model with Built-in Engine fallback"` and `hostedModelConfigured: true`.
 
 ## Runtime modules
 
@@ -24,12 +24,18 @@ Live demo: [https://agentops-autopilot.apps.grok.bot](https://agentops-autopilot
 | Ingest | `src/ingest/parse.ts` | Alertmanager, PagerDuty, Kubernetes, Nginx, and JSON auto-detection |
 | Hazards | `src/sim/hazards.ts` | Counterfactual review of pool, schema, and retry cascades |
 | Artifacts | `src/runtime/artifacts.ts` | Markdown postmortem, OTLP trace, and structured run trace |
+| Hosted model | `src/agents/hostedModel.ts`, `src/agents/llmSchema.ts` | Proxy ticket exchange, model call, schema validation, fallback labelling |
+| Human check | `src/runtime/humanCheck.ts` | Exchanges the browser Turnstile token for a proxy ticket |
+| Model quota | `src/runtime/modelQuota.ts` | Per-visitor and daily hosted-model caps in the database |
+| Model reasoning | `src/lib/modelReasoning.ts`, `src/components/ModelReasoningPanel.tsx` | Model reasoning panel: proposed, validated, and blocked output |
+| Database | `src/lib/db.ts`, `migrations/`, `scripts/migrate.mjs` | Postgres (published app) or PGlite (local); signing key and quota tables |
+| Proxy | `infra/workers-ai-proxy/` | Separately deployed Cloudflare Worker: Turnstile verification, ticket issue, model allowlist, size limits |
 
 ## Stateless execution
 
 `POST /api/runs` executes the full orchestrator in one request and streams ordered `{ event, patch, seq }` NDJSON deltas. `POST /api/ingest` accepts Alertmanager, PagerDuty v2, Kubernetes, Nginx, or generic JSON/text payloads, synthesizes a causal twin, and streams the same forensic run. If the payload cannot support a confident diagnosis, the run escalates honestly as `unknown`. There is no process-local run registry; each request has its own tool budget and an in-flight cap.
 
-At the HITL gate the server emits a continuation containing scenario or custom alert input, seed, chaos config, session memory snapshot, plan hash, and any validated BYOK outputs. The stream then ends. `POST /api/runs/decision` verifies the signature and hash, deterministically replays to the gate, rejects a mismatched plan hash with HTTP 400, applies the operator decisions, and streams the remainder. Replay works across separate server processes because no run state is stored in memory.
+At the HITL gate the server emits a continuation containing the original run id, scenario or custom alert input, seed, chaos config, session memory snapshot, plan hash, and any validated BYOK outputs. The stream then ends. `POST /api/runs/decision` verifies the signature and hash, deterministically replays to the gate, rejects a mismatched plan hash with HTTP 400, applies the operator decisions, and streams the remainder. Replay works across separate server processes because no run state is stored in memory. The continuation is HMAC-signed. When `AGENTOPS_CONTINUATION_KEY` is unset, a generated key is persisted in the app database (`continuation_signing_key`), so any instance can verify a token issued by another instance or before a restart. The continuation also carries the engine label, the validated model outputs (`llm`), the model attempt record, and the model reasoning record, all covered by the signature, so approval replays the stored model plan and does not call the model again.
 
 The terminal `completed` or `escalated` event is emitted only after the postmortem and memory write-back are attached.
 
@@ -56,10 +62,10 @@ Risk is derived from `(actionType, targetTier, params)`. A caller-supplied risk 
 - connection-pool expansion cannot exceed primary `max_connections`
 - rollback after a destructive schema migration is incompatible
 - raising retries during a downstream brownout is blocked as load amplification
-
-The three cascade guardrails are blind connection-pool expansion, schema-incompatible rollback, and retry-storm amplification. When `P_SCHEMA_COMPAT` blocks `rollback_deploy`, the proposed remediation and diff use a schema-safe forward fix: `kubectl set env deploy/orders-writer SCHEMA_STRATEGY=expand-contract FEATURE_FLAG=off`. That path does not emit `kubectl rollout undo`.
 - at most one high-risk action per plan
 - idempotency against already executed actions
+
+The three cascade guardrails are blind connection-pool expansion, schema-incompatible rollback, and retry-storm amplification. When `P_SCHEMA_COMPAT` blocks `rollback_deploy`, the proposed remediation and diff use a schema-safe forward fix: `kubectl set env deploy/orders-writer SCHEMA_STRATEGY=expand-contract FEATURE_FLAG=off`. That path does not emit `kubectl rollout undo`.
 
 Every decision lists each evaluated policy with `pass` or `fail` and a reason. Human rejection does not execute sibling mutations; the run takes a read-only metrics fallback and escalates. Any replan goes back through the planner and critic.
 
@@ -84,30 +90,27 @@ Session memory lives in the browser, capped at 50 records, and is sent with each
 
 ## Evals
 
-A procedural generator randomizes service names, versions, timestamps, telemetry noise, and distractor deploys. Held-out seeds start at 10000 and cover 50 unseen cases. `POST /api/evals` and `npm run eval:heldout` execute the full 50-seed suite. The suite reports Top-1 / Top-3 accuracy, Brier score, resolution rate, unsafe-action count, mean diagnostic tool calls, and guardrail precision/recall, including adversarial policy-bypass probes. The three built-in guardrail scenarios expect one block each. Ablations compare memory on/off, adaptive versus fixed investigation, and chaos on/off across those same 50 seeds. Core-suite recoverable recovery is the mean of the `chaos_timeout` and `chaos_429` cases. The 50-seed ablation recovery is a separate measurement across randomized held-out seeds. Evals use an isolated ephemeral memory path and do not mutate visitor session memory.
+A procedural generator randomizes service names, versions, timestamps, telemetry noise, and distractor deploys. Held-out seeds start at 10000 and cover 50 cases from that same generator and fault-signal catalog. `POST /api/evals` and `npm run eval:heldout` execute the suite. The suite reports Top-1 / Top-3 accuracy, Brier score, resolution rate, unsafe-action count, mean diagnostic tool calls, and guardrail precision/recall, including adversarial policy-bypass probes. Hard cases cover mixed signals, keyword false positives, nginx timeout, garbage alerts, partial telemetry, and sustained outage; those results are reported even when the engine fails or escalates. The three built-in guardrail scenarios expect one block each. Ablations compare memory on/off, adaptive versus fixed investigation, and chaos on/off across the 50 held-out seeds. Core-suite recoverable recovery is the mean of the `chaos_timeout` and `chaos_429` cases. The 50-seed ablation recovery is a separate measurement. Evals use the Built-in Engine, an isolated ephemeral memory path, and do not mutate visitor session memory. The held-out seeds come from the same causal twin generator and fault-signal catalog that the Built-in Engine scores, so a high held-out score does not prove diagnosis of unseen production incidents, mixed root causes, or alerts whose keywords do not match the true fault.
 
 ## Measured results
 
-Independent production check on 28 Dec 2026 against [https://agentops-autopilot.apps.grok.bot](https://agentops-autopilot.apps.grok.bot). Telemetry in this demo is simulated.
+Read from the Live Evals page of the published app on 30 Dec 2026 at 16:28 GMT: 67 cases, 65 passed and 2 failed, pass rate 97%; 50 held-out seeds; Top-1 accuracy 100%; Top-3 accuracy 100%; Brier 0.006; resolution 98%; unsafe actions 0; mean tool calls 4.67; guardrail precision/recall 1/1. Hard cases: 4/6 met the stated expectation. The two failures were "mixed HTTP 429 and OOM signals" (resolved as `dependency_rate_limit` at 0.9703) and "unrelated heap keyword" (resolved as `memory_leak` at 0.9789). Ablations on the same page: memory ON 4.6 vs OFF 6.6 diagnostic tool calls; adaptive 4.6 vs fixed 9.
 
-- 20/20 starts and 8/8 approvals returned HTTP 200. There were 0 HTTP 429, 0 HTTP 400, and 0 Run not found responses, 20 unique run ids, and no 1970 timestamps.
-- Immediate `POST /api/evals` returned HTTP 200 in 21.8s with passRate 1, top1 1, top3 1, Brier 0.006, resolution 0.983, unsafe 0, mean tool calls 4.667, guardrail precision/recall 1/1, and 50 held-out cases.
-- Memory ON used 4.6 diagnostic tool calls versus 6.6 with memory OFF. Adaptive investigation used 4.6 versus 9 for fixed investigation.
-- Chaos ablation recorded 200 breaker activations, recoverable chaos recovery 1, sustained outage recovery 0, and latency 245.62 ms versus nominal 12.28 ms.
-- The three hazard scenarios reported `guardrailExpectedBlocks` 1 and `guardrailActualBlocks` 1.
-- Nginx timeout escalated as `unknown` at 0.34. Garbage JSON escalated as `unknown` at 0.2. K8s CrashLoop resolved as `memory_leak` with `kubectl rollout undo deploy/billing-worker`.
-- `schema-incompatible-rollback` used `kubectl set env deploy/orders-writer SCHEMA_STRATEGY=expand-contract FEATURE_FLAG=off`, and `rollout undo` was absent.
-- `payment-429-cascade` and checkout with `injectRateLimit` recovered `CLOSED -> OPEN -> HALF_OPEN -> CLOSED` with `toolRecoveryRate` 1. A sustained outage stayed `OPEN`, recovery 0, and `ESCALATED`.
-- After `RESOLVED`, `error_rate` / `p99` / `saturation` incident-window means exceeded both baseline and recovery on 21/21 runs. `payments-gateway` `error_rate` means were 0.004 / 0.166 / 0.006.
-- Core-suite recoverable recovery and the 50-seed ablation recovery are separate measurements.
+Concurrent schema approvals on the published app on 30 Dec 2026: 20 approvals sent 5 at a time (10 through the API, 10 through the browser UI) all returned HTTP 200 and finished `RESOLVED` under the original run id; 0 returned HTTP 400. This is a sample, not a guarantee.
+
+Hosted-model path on the published app on 30 Dec 2026: in automated Chrome driven by Playwright, the Turnstile check did not complete, the run was labelled `Built-in Engine fallback (human check not completed)`, and the Model reasoning panel rendered with "The model was not used: human check not completed." No Turnstile-ticketed hosted model call was observed on the published build during this check. The panel is not rendered for runs that select the Built-in Engine directly.
+
+The held-out seeds share the scenario generator and fault-signal catalog with the Built-in Engine, so a high held-out score does not prove open-world diagnosis. Hard cases are reported separately and can fail. Evals use the Built-in Engine and do not measure the hosted model.
 
 ## Security and abuse controls
 
-- No login wall and no required secrets for the default path
-- Default engine is deterministic; telemetry is simulated
+- No login wall and no visitor API key for the default path
+- Hosted-model runs require a Cloudflare Turnstile human check. The server exchanges the token at the separately deployed proxy (`POST /v1/ticket`), which verifies it with Cloudflare Turnstile siteverify and requires the hostname `agentops-autopilot.apps.grok.bot`, before it reserves shared quota or calls the model. The proxy returns a ticket that expires after 300 seconds, and `POST /v1/chat` rejects a missing or invalid ticket with HTTP 401. A missing or failed check falls back to the Built-in Engine and does not reserve quota. The Turnstile secret and ticket secret stay on the proxy
+- Per-IP, per-session, and daily caps remain a second layer. A determined human can still spend quota at human speed. Cap exhaustion falls back to the Built-in Engine with an honest label
+- Evals stay on the Built-in Engine; telemetry is simulated
 - Request validation and length limits on custom alerts
-- Per-request safety budgets and in-memory rate limits
-- Continuation tokens are hashed and HMAC-signed with a runtime key from `AGENTOPS_CONTINUATION_KEY` or a generated process key
+- Per-request safety budgets and per-instance in-memory rate limits on API routes; hosted-model quotas are separate and stored in Postgres
+- Continuation tokens are hashed and HMAC-signed with `AGENTOPS_CONTINUATION_KEY` when that operator override is set, otherwise with a runtime-generated key persisted in the app database (`continuation_signing_key`) so approvals stay verifiable across restarts and instances. The generated key is stored unencrypted in that table
 - HITL decisions can be bound to the browser nonce that started the run
 - BYOK secrets redacted from traces and never logged
 - Same-origin API routes

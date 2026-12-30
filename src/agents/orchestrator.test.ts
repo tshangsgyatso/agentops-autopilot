@@ -27,18 +27,19 @@ describe("stateless orchestrator", () => {
     });
     assert.equal(paused.state, "AWAITING_APPROVAL");
     assert.ok(paused.continuation);
-    const payload = openContinuation(paused.continuation!);
+    const payload = await openContinuation(paused.continuation!);
     const resumed = await resumeOrchestrator({
       continuation: payload,
       decisions: paused.pendingApprovals.map((step) => ({ stepId: step.id, decision: "approve" })),
       timing: FAST_TIMING,
     });
     assert.equal(resumed.state, "RESOLVED");
+    assert.equal(resumed.id, paused.id);
     assert.ok(resumed.postmortem);
   });
 
-  it("rejects a tampered continuation", () => {
-    assert.throws(() => openContinuation("not-a-token"), /malformed|incomplete|integrity|signature/);
+  it("rejects a tampered continuation", async () => {
+    await assert.rejects(() => openContinuation("not-a-token"), /malformed|incomplete|integrity|signature/);
   });
 
   it("does not execute sibling mutations after human rejection", async () => {
@@ -49,7 +50,7 @@ describe("stateless orchestrator", () => {
       timing: FAST_TIMING,
     });
     const resumed = await resumeOrchestrator({
-      continuation: openContinuation(paused.continuation!),
+      continuation: await openContinuation(paused.continuation!),
       decisions: paused.pendingApprovals.map((step) => ({ stepId: step.id, decision: "reject" })),
       timing: FAST_TIMING,
     });

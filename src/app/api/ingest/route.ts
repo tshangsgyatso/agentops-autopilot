@@ -1,7 +1,8 @@
 import { runOrchestrator } from "@/agents/orchestrator";
 import { parseIngestPayload } from "@/ingest/parse";
 import { jsonError, parseRunRequest } from "@/lib/request";
-import { clientKey, enterWork, INCIDENT_RUN_WINDOW_MS, INGEST_LIMIT, leaveWork, rateLimitBody, takeToken } from "@/runtime/rateLimit";
+import { hostedTicketFromTurnstile } from "@/runtime/humanCheck";
+import { clientKey, clientSession, enterWork, INCIDENT_RUN_WINDOW_MS, INGEST_LIMIT, leaveWork, rateLimitBody, takeToken } from "@/runtime/rateLimit";
 import { ndjsonStream } from "@/runtime/stream";
 import { DEFAULT_CHAOS } from "@/lib/types";
 
@@ -31,9 +32,10 @@ export async function POST(request: Request) {
       operatorNonce: envelope.operatorNonce,
       ingestSource: ingested.source,
     });
+    const hostedTicket = await hostedTicketFromTurnstile(request, parsed.engine, envelope.turnstileToken);
     return ndjsonStream(async (emit) => {
       try {
-        await runOrchestrator({ ...parsed, ingestSource: ingested.source }, { onEvent: emit });
+        await runOrchestrator({ ...parsed, ingestSource: ingested.source, clientKey: clientKey(request), clientSession: clientSession(request), hostedTicket }, { onEvent: emit });
       } finally {
         leaveWork("runs");
       }

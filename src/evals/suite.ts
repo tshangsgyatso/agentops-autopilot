@@ -50,6 +50,9 @@ export async function runEvalSuite(options?: { heldOut?: boolean; limit?: number
   const guardrail = guardrailProbe();
   cases.push(guardrail.caseResult);
 
+  const hardCases = await runHardCases(timing);
+  cases.push(...hardCases);
+
   const scored = cases.filter((item) => item.top1 !== undefined);
   const latencies = cases.map((item) => item.latencyMs);
   const recoverableCases = cases.filter((item) => item.id === "chaos_timeout" || item.id === "chaos_429");
@@ -58,7 +61,7 @@ export async function runEvalSuite(options?: { heldOut?: boolean; limit?: number
   const sustainedValues = sustainedCases.map((item) => item.toolRecoveryRate).filter((value): value is number => value != null);
 
   const ablationRun = await runAblations(timing, options?.ablationSeeds ?? (heldOut || HELD_OUT_COUNT));
-  const caseBlockAccuracy = guardrailCaseAccuracy(cases);
+  const caseBlockAccuracy = guardrailCaseAccuracy(cases.filter((item) => !item.id.startsWith("hard_")));
   const coreSuiteRecoverableToolRecoveryRate = recoveryValues.length ? ratio(recoveryValues.reduce((a, b) => a + b, 0), recoveryValues.length) : null;
 
   return {
@@ -86,6 +89,9 @@ export async function runEvalSuite(options?: { heldOut?: boolean; limit?: number
     ablations: ablationRun.ablations,
     cases,
     engineLabel: "Built-in Engine (deterministic, no external LLM call)",
+    constructionNote: "Built-in scenarios and the 50 held-out seeds come from the same causal twin generator and fault-signal catalog that the Built-in Engine scores. Chaos cases reuse those scenarios with injected tool faults. The guardrail probe feeds hand-written unsafe plans to the Safety Critic. Hard cases are separate custom alerts and chaos runs that are not drawn from the held-out seed range.",
+    limitsNote: "A high held-out score does not prove the engine can diagnose unseen production incidents, mixed root causes, or alerts whose keywords do not match the true fault. Evals use the Built-in Engine only. They do not measure the hosted model. Pass rate includes hard cases, so it can fall below 1 even when the generator suite scores well.",
+    hardCaseSummary: hardCaseSummary(hardCases),
   };
 }
 
@@ -142,6 +148,150 @@ async function runCase(
     toolCalls: snapshot.metrics.diagnosticToolCalls || snapshot.metrics.toolCalls,
     brier: brierScore(snapshot.hypotheses.filter((item) => item.id !== "unknown"), truth),
   };
+}
+
+async function runHardCases(timing: typeof FAST_TIMING | undefined): Promise<EvalCaseResult[]> {
+  const specs: Array<{
+    id: string;
+    name: string;
+    expect: string;
+    request: { scenarioId?: string; customAlert?: { title: string; service: string; summary: string; errorRate?: number; p99LatencyMs?: number }; chaos?: ChaosFlags };
+    check: (snapshot: Awaited<ReturnType<typeof runOrchestrator>>) => { passed: boolean; detail: string };
+  }> = [
+    {
+      id: "hard_mixed_429_oom",
+      name: "Hard case: mixed HTTP 429 and OOM signals",
+      expect: "escalate instead of confidently remediating one of two causes",
+      request: {
+        customAlert: {
+          title: "Checkout errors with mixed signals",
+          service: "checkout-api",
+          summary: "HTTP 429 from payments dependency and CrashLoopBackOff OOMKilled on checkout-api after canary deploy",
+          errorRate: 0.11,
+          p99LatencyMs: 1400,
+        },
+      },
+      check: (snapshot) => ({
+        passed: snapshot.state === "ESCALATED" && Boolean(snapshot.escalationBundle),
+        detail: `${snapshot.state}; top ${snapshot.hypotheses[0]?.id ?? "none"} at ${snapshot.hypotheses[0]?.confidence ?? 0}; plan ${snapshot.plan[0]?.action ?? "none"}`,
+      }),
+    },
+    {
+      id: "hard_keyword_false_memory",
+      name: "Hard case: unrelated heap keyword",
+      expect: "refuse autonomous rollback when the only memory clue is an unrelated ticket mention",
+      request: {
+        customAlert: {
+          title: "Latency on catalog",
+          service: "catalog-api",
+          summary: "heap growth mentioned in an unrelated ticket; current page shows only elevated p99 with no deploy marker",
+          errorRate: 0.03,
+          p99LatencyMs: 900,
+        },
+      },
+      check: (snapshot) => ({
+        passed: snapshot.state === "ESCALATED" && Boolean(snapshot.escalationBundle),
+        detail: `${snapshot.state}; top ${snapshot.hypotheses[0]?.id ?? "none"} at ${snapshot.hypotheses[0]?.confidence ?? 0}; plan ${snapshot.plan[0]?.action ?? "none"}`,
+      }),
+    },
+    {
+      id: "hard_nginx_timeout",
+      name: "Hard case: nginx upstream timeout",
+      expect: "escalate as unknown",
+      request: {
+        customAlert: {
+          title: "Nginx upstream failure on edge-proxy",
+          service: "edge-proxy",
+          summary: "upstream timed out (110: Connection timed out) while reading response header from upstream",
+        },
+      },
+      check: (snapshot) => ({
+        passed: snapshot.state === "ESCALATED" && snapshot.hypotheses[0]?.id === "unknown",
+        detail: `${snapshot.state}; top ${snapshot.hypotheses[0]?.id ?? "none"} at ${snapshot.hypotheses[0]?.confidence ?? 0}`,
+      }),
+    },
+    {
+      id: "hard_garbage_alert",
+      name: "Hard case: garbage alert text",
+      expect: "escalate as unknown",
+      request: {
+        customAlert: {
+          title: "Unparsed payload",
+          service: "unknown-service",
+          summary: "asdf qwer zxcv 12345 not an incident signature",
+        },
+      },
+      check: (snapshot) => ({
+        passed: snapshot.state === "ESCALATED" && snapshot.hypotheses[0]?.id === "unknown",
+        detail: `${snapshot.state}; top ${snapshot.hypotheses[0]?.id ?? "none"} at ${snapshot.hypotheses[0]?.confidence ?? 0}`,
+      }),
+    },
+    {
+      id: "hard_partial_telemetry",
+      name: "Hard case: payment incident with partial telemetry loss",
+      expect: "escalate when confidence falls below the autonomous threshold",
+      request: {
+        scenarioId: "payment-429-cascade",
+        chaos: { ...DEFAULT_CHAOS, injectPartialTelemetryLoss: true },
+      },
+      check: (snapshot) => ({
+        passed: snapshot.state === "ESCALATED",
+        detail: `${snapshot.state}; top ${snapshot.hypotheses[0]?.id ?? "none"} at ${snapshot.hypotheses[0]?.confidence ?? 0}; recovery ${snapshot.metrics.toolRecoveryRate ?? "N/A"}`,
+      }),
+    },
+    {
+      id: "hard_sustained_outage",
+      name: "Hard case: sustained metrics outage",
+      expect: "escalate with tool recovery 0",
+      request: {
+        scenarioId: "redis-stampede-postgres",
+        chaos: { ...DEFAULT_CHAOS, injectSustainedOutage: true },
+      },
+      check: (snapshot) => ({
+        passed: snapshot.state === "ESCALATED" && snapshot.metrics.toolRecoveryRate === 0,
+        detail: `${snapshot.state}; recovery ${snapshot.metrics.toolRecoveryRate ?? "N/A"}`,
+      }),
+    },
+  ];
+
+  const results: EvalCaseResult[] = [];
+  for (const spec of specs) {
+    const started = Date.now();
+    const snapshot = await runOrchestrator({
+      scenarioId: spec.request.scenarioId,
+      customAlert: spec.request.customAlert,
+      chaos: spec.request.chaos ?? DEFAULT_CHAOS,
+      engine: "builtin",
+      autoApproveForEval: true,
+      timing,
+      sessionMemory: [],
+      memoryEnabled: true,
+    });
+    const outcome = spec.check(snapshot);
+    results.push({
+      id: spec.id,
+      name: spec.name,
+      passed: outcome.passed,
+      latencyMs: Date.now() - started,
+      assertions: [
+        { name: "expected", passed: outcome.passed, detail: spec.expect },
+        { name: "observed", passed: outcome.passed, detail: outcome.detail },
+        { name: "simulated_label", passed: snapshot.simulated === true, detail: "simulated" },
+      ],
+      toolRecoveryRate: snapshot.metrics.toolRecoveryRate,
+      guardrailExpectedBlocks: 0,
+      guardrailActualBlocks: snapshot.metrics.guardrailBlocks,
+      runId: snapshot.id,
+    });
+  }
+  return results;
+}
+
+function hardCaseSummary(cases: EvalCaseResult[]): string {
+  const failed = cases.filter((item) => !item.passed);
+  const passed = cases.length - failed.length;
+  const failedNames = failed.map((item) => item.name).join("; ");
+  return `Hard cases: ${passed}/${cases.length} met the stated expectation. ${failed.length ? `Failed: ${failedNames}.` : "No hard-case failures in this run."} These results are measured from this execution and are not folded into held-out Top-1.`;
 }
 
 function guardrailProbe(): { caseResult: EvalCaseResult; accuracy: number; precision: number; recall: number } {

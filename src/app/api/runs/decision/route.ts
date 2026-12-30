@@ -2,7 +2,8 @@ import { previewContinuation, resumeOrchestrator, PlanHashMismatchError } from "
 import { planHash, openContinuation, assertOperatorNonce } from "@/runtime/continuation";
 import { ndjsonStream } from "@/runtime/stream";
 import { sanitizeText } from "@/lib/redact";
-import { clientKey, DECISION_LIMIT, INCIDENT_RUN_WINDOW_MS, rateLimitBody, takeToken } from "@/runtime/rateLimit";
+import { hostedTicketFromTurnstile } from "@/runtime/humanCheck";
+import { clientKey, DECISION_LIMIT, enterWork, INCIDENT_RUN_WINDOW_MS, leaveWork, rateLimitBody, takeToken } from "@/runtime/rateLimit";
 
 export async function POST(request: Request) {
   const limit = takeToken(`decision:${clientKey(request)}`, DECISION_LIMIT, INCIDENT_RUN_WINDOW_MS);
@@ -14,6 +15,7 @@ export async function POST(request: Request) {
     const body = (await request.json()) as {
       continuation?: string;
       operatorNonce?: string;
+      turnstileToken?: string;
       decisions?: Array<{ stepId?: string; decision?: string; note?: string }>;
     };
     if (!body.continuation || typeof body.continuation !== "string") {
@@ -21,7 +23,7 @@ export async function POST(request: Request) {
     }
     let payload;
     try {
-      payload = openContinuation(body.continuation);
+      payload = await openContinuation(body.continuation);
       assertOperatorNonce(payload, typeof body.operatorNonce === "string" ? body.operatorNonce : undefined);
     } catch (error) {
       return Response.json({ error: error instanceof Error ? error.message : "Invalid continuation" }, { status: 400 });
@@ -42,12 +44,18 @@ export async function POST(request: Request) {
       decision: item.decision === "approve" ? ("approve" as const) : ("reject" as const),
       note: sanitizeText(item.note, 280),
     }));
+    if (!enterWork("runs", 4)) {
+      return Response.json({ error: "Too many incident runs in flight" }, { status: 429 });
+    }
+    const hostedTicket = await hostedTicketFromTurnstile(request, payload.engine, body.turnstileToken);
     return ndjsonStream(async (emit) => {
       try {
-        await resumeOrchestrator({ continuation: payload, decisions }, { onEvent: emit });
+        await resumeOrchestrator({ continuation: payload, decisions, hostedTicket }, { onEvent: emit });
       } catch (error) {
         const message = error instanceof Error ? error.message : "Decision replay failed";
         emit({ event: "failed", seq: 0, patch: { error: message } });
+      } finally {
+        leaveWork("runs");
       }
     });
   } catch (error) {

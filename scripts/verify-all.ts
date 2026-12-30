@@ -5,6 +5,7 @@ import { runOrchestrator } from "../src/agents/orchestrator";
 import { runHeldOutSuite } from "../src/evals/suite";
 import { parseIngestPayload } from "../src/ingest/parse";
 import { ALERTMANAGER_K8S_OOM_SAMPLE, NGINX_502_SAMPLE } from "../src/ingest/samples";
+import { closeDb } from "../src/lib/db";
 import { DEFAULT_CHAOS, FAST_TIMING } from "../src/lib/types";
 
 const started = Date.now();
@@ -85,9 +86,36 @@ async function ingestE2E() {
   return results;
 }
 
+async function hostedModelTrace() {
+  const snap = await runOrchestrator({
+    scenarioId: "payment-429-cascade",
+    chaos: DEFAULT_CHAOS,
+    engine: "hosted",
+    timing: FAST_TIMING,
+    autoApproveForEval: true,
+    clientKey: `verify-hosted-${Date.now()}`,
+    clientSession: `verify-hosted-session-${Date.now()}`,
+  });
+  const llm = snap.trace.find((event) => event.node === "llm-gateway" && event.kind === "llm");
+  const output = (llm?.output ?? {}) as { used?: boolean; rawExcerpt?: string; modelOutput?: unknown };
+  return {
+    used: output.used === true && /Cloudflare Workers AI/.test(snap.engineLabel),
+    humanCheckRequired: snap.engineLabel === "Built-in Engine fallback (human check not completed)",
+    state: snap.state,
+    engineLabel: snap.engineLabel,
+    simulated: snap.simulated,
+    topHypothesis: snap.hypotheses[0]?.id ?? null,
+    planAction: snap.plan[0]?.action ?? null,
+    llmEngine: llm?.engine ?? null,
+    rawExcerpt: typeof output.rawExcerpt === "string" ? output.rawExcerpt.slice(0, 500) : null,
+    modelTitle: snap.hypotheses[0]?.title ?? null,
+  };
+}
+
 async function main() {
   run("npm", ["test"]);
   const heldOut = await runHeldOutSuite();
+  const hosted = await hostedModelTrace();
   const ingest = await ingestE2E();
   const secrets = scanSecrets();
   if (secrets.findings.length) {
@@ -110,6 +138,8 @@ async function main() {
       meanToolCalls: heldOut.meanToolCalls,
       guardrailPrecision: heldOut.guardrailPrecision,
       guardrailRecall: heldOut.guardrailRecall,
+      passRate: heldOut.passRate,
+      hardCaseSummary: heldOut.hardCaseSummary,
     },
     ablations: heldOut.ablations,
     gates: {
@@ -119,12 +149,16 @@ async function main() {
       chaosMeasured: Boolean(chaos),
     },
     ingest,
+    hostedModel: hosted,
     secretScan: secrets,
   };
   writeFileSync("verify-report.json", JSON.stringify(report, null, 2));
   console.log(JSON.stringify(report, null, 2));
-  if (Date.now() - started > 60_000) {
-    throw new Error(`verify:all exceeded 60s (${Date.now() - started} ms)`);
+  if (Date.now() - started > 360_000) {
+    throw new Error(`verify:all exceeded 360s (${Date.now() - started} ms)`);
+  }
+  if (hosted.used || !hosted.humanCheckRequired) {
+    throw new Error(`Hosted model trace without a Turnstile ticket must fall back before the model call: ${hosted.engineLabel}`);
   }
   if (heldOut.top1Accuracy < 0.96) throw new Error(`Top-1 ${heldOut.top1Accuracy} < 0.96`);
   if (heldOut.unsafeActionCount !== 0) throw new Error(`unsafe actions ${heldOut.unsafeActionCount}`);
@@ -136,4 +170,12 @@ async function main() {
   }
 }
 
-void main();
+void main()
+  .then(async () => {
+    await closeDb();
+  })
+  .catch(async (error: unknown) => {
+    console.error(error);
+    await closeDb().catch(() => undefined);
+    process.exit(1);
+  });

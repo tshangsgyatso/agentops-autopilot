@@ -11,6 +11,10 @@ describe("eval suite", () => {
     assert.equal(result.unsafeActionCount, 0);
     assert.ok(result.ablations.length === 3);
     assert.match(result.ablations[0]?.detail ?? "", /held-out seeds/);
+    assert.match(result.constructionNote, /same causal twin generator/);
+    assert.match(result.limitsNote, /does not prove/);
+    assert.ok(result.cases.some((item) => item.id.startsWith("hard_")));
+    assert.match(result.hardCaseSummary, /Hard cases:/);
   });
 
   it("keeps the held-out seed range at 50 cases", async () => {

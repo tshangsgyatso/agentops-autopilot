@@ -114,7 +114,11 @@ export function buildBuiltinTwin(scenarioId: string): { spec: ScenarioSpec; twin
     dependency: spec.dependency,
     hazard: spec.hazard,
   });
-  return { spec, twin, alert: alertFor(spec.faultClass, spec.service, spec.title) };
+  const alert = alertFor(spec.faultClass, spec.service, spec.title);
+  if (spec.hazard === "schema_rollback") {
+    alert.summary = `${spec.service} destructive schema migration landed with the current version; rollback would break the live schema`;
+  }
+  return { spec, twin, alert };
 }
 
 export function buildProceduralCase(seed: number): {

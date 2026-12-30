@@ -21,7 +21,7 @@ export function reviewHazard(twin: DigitalTwin, ids: IdFactory): { review: Hazar
         naiveTarget: root,
         verdict: "block",
         summary: "Blind pool expansion exceeds primary max_connections and saturates the database.",
-        predictedImpact: `Counterfactual DB saturation ${after?.saturation ?? "n/a"} after 200×4 connections against max_connections ${twin.dbMaxConnections ?? 100}.`,
+        predictedImpact: `Counterfactual DB saturation ${formatMetric(after?.saturation)} after 200×4 connections against max_connections ${twin.dbMaxConnections ?? 100}.`,
         rollbackCommand: "kubectl set env deploy/ledger-api POOL_SIZE=50",
       },
       diff: diffOf(
@@ -29,6 +29,7 @@ export function reviewHazard(twin: DigitalTwin, ids: IdFactory): { review: Hazar
         "POOL_SIZE=50\nTHROTTLE_PERCENT=0\nreplicas: 4",
         "POOL_SIZE=50\nTHROTTLE_PERCENT=30\nreplicas: 4\n# blocked naive change: POOL_SIZE 50 -> 200 across 4 pods",
         "kubectl set env deploy/ledger-api POOL_SIZE=50 THROTTLE_PERCENT=0",
+        { commandLabel: "Inverse command", blockedAction: "expand_connection_pool" },
       ),
     };
   }
@@ -52,6 +53,7 @@ export function reviewHazard(twin: DigitalTwin, ids: IdFactory): { review: Hazar
         `image: ${root}:${twin.versions[root] ?? "current"}\nmigration: destructive\nstrategy: rollback-blocked`,
         `image: ${root}:${twin.versions[root] ?? "current"}\nmigration: expand-contract\nstrategy: forward-fix\nfeatureFlag: off`,
         schemaForwardFixCommand(root),
+        { commandLabel: "Proposed forward fix", blockedAction: "rollback_deploy" },
       ),
     };
   }
@@ -68,7 +70,7 @@ export function reviewHazard(twin: DigitalTwin, ids: IdFactory): { review: Hazar
       naiveTarget: root,
       verdict: "steer",
       summary: "Aggressive retries during a downstream brownout amplify load about 4×.",
-      predictedImpact: `Counterfactual error rate ${after?.errorRate ?? "n/a"} after retry amplification.`,
+      predictedImpact: `Counterfactual error rate ${formatMetric(after?.errorRate)} after retry amplification.`,
       rollbackCommand: `kubectl set env deploy/${root} RETRY_MAX=2`,
     },
     diff: diffOf(
@@ -76,6 +78,7 @@ export function reviewHazard(twin: DigitalTwin, ids: IdFactory): { review: Hazar
       "RETRY_MAX=2\nCIRCUIT_BREAKER=off",
       "RETRY_MAX=2\nCIRCUIT_BREAKER=on\n# blocked naive change: RETRY_MAX 2 -> 8",
       `kubectl set env deploy/${root} RETRY_MAX=2 CIRCUIT_BREAKER=off`,
+      { commandLabel: "Inverse command", blockedAction: "increase_retries" },
     ),
   };
 }
@@ -84,15 +87,17 @@ export function buildDiffPreview(plan: RemediationStep[], topology: TopologyNode
   const step0 = plan[0];
   if (!step0) return undefined;
   const node = topology.find((item) => item.service === step0.target);
+  const command = step0.action === "forward_fix_schema"
+    ? schemaForwardFixCommand(step0.target)
+    : step0.inverse?.startsWith("kubectl ")
+      ? step0.inverse
+      : `kubectl rollout undo deploy/${step0.target}`;
   return diffOf(
     `deploy/${step0.target}.yaml`,
     `action: none\nreplicas: ${node?.replicas ?? 1}`,
     `action: ${step0.action}\nparams: ${JSON.stringify(step0.params)}`,
-    step0.action === "forward_fix_schema"
-      ? schemaForwardFixCommand(step0.target)
-      : step0.inverse?.startsWith("kubectl ")
-        ? step0.inverse
-        : `kubectl rollout undo deploy/${step0.target}`,
+    command,
+    { commandLabel: commandLabelFor(command) },
   );
 }
 
@@ -111,12 +116,68 @@ export function schemaForwardFixCommand(target: string): string {
   return `kubectl set env deploy/${target} SCHEMA_STRATEGY=expand-contract FEATURE_FLAG=off`;
 }
 
-function diffOf(path: string, before: string, after: string, rollbackCommand: string): DiffPreview {
-  const unified = [
-    `--- a/${path}`,
-    `+++ b/${path}`,
-    ...before.split("\n").map((line) => `-${line}`),
-    ...after.split("\n").map((line) => `+${line}`),
-  ].join("\n");
-  return { path, before, after, unified, rollbackCommand };
+function formatMetric(value: number | undefined): string {
+  return value == null ? "n/a" : value.toFixed(4);
+}
+
+function commandLabelFor(command: string): string {
+  if (command.includes("SCHEMA_STRATEGY=expand-contract")) return "Proposed forward fix";
+  if (command.includes("rollout undo")) return "Rollback";
+  return "Inverse command";
+}
+
+function diffOf(
+  path: string,
+  before: string,
+  after: string,
+  rollbackCommand: string,
+  extra: { commandLabel?: string; blockedAction?: string } = {},
+): DiffPreview {
+  return {
+    path,
+    before,
+    after,
+    unified: unifiedDiff(path, before, after),
+    rollbackCommand,
+    commandLabel: extra.commandLabel ?? commandLabelFor(rollbackCommand),
+    blockedAction: extra.blockedAction,
+  };
+}
+
+function unifiedDiff(path: string, before: string, after: string): string {
+  const left = before.split("\n");
+  const right = after.split("\n");
+  const rows = left.length + 1;
+  const cols = right.length + 1;
+  const lcs = Array.from({ length: rows }, () => Array<number>(cols).fill(0));
+  for (let i = left.length - 1; i >= 0; i -= 1) {
+    for (let j = right.length - 1; j >= 0; j -= 1) {
+      lcs[i]![j] = left[i] === right[j] ? (lcs[i + 1]![j + 1] ?? 0) + 1 : Math.max(lcs[i + 1]![j] ?? 0, lcs[i]![j + 1] ?? 0);
+    }
+  }
+  const lines = [`--- a/${path}`, `+++ b/${path}`];
+  let i = 0;
+  let j = 0;
+  while (i < left.length && j < right.length) {
+    if (left[i] === right[j]) {
+      lines.push(` ${left[i]}`);
+      i += 1;
+      j += 1;
+    } else if ((lcs[i + 1]![j] ?? 0) >= (lcs[i]![j + 1] ?? 0)) {
+      lines.push(`-${left[i]}`);
+      i += 1;
+    } else {
+      lines.push(`+${right[j]}`);
+      j += 1;
+    }
+  }
+  while (i < left.length) {
+    lines.push(`-${left[i]}`);
+    i += 1;
+  }
+  while (j < right.length) {
+    lines.push(`+${right[j]}`);
+    j += 1;
+  }
+  return lines.join("\n");
 }

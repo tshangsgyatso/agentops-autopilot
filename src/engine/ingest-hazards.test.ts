@@ -12,7 +12,7 @@ import { reviewHazard } from "@/sim/hazards";
 import { applyAction, cloneTwin, observeTwin } from "@/sim/twin";
 import { IdFactory, SeededRng } from "@/lib/prng";
 
-describe("round 2 ingest", () => {
+describe("webhook ingest", () => {
   it("auto-detects Alertmanager, Nginx, PagerDuty, and Kubernetes payloads without throwing", () => {
     const alertmanager = parseIngestPayload(ALERTMANAGER_K8S_OOM_SAMPLE);
     assert.equal(alertmanager.source, "alertmanager");
@@ -52,7 +52,7 @@ describe("round 2 ingest", () => {
   });
 });
 
-describe("round 2 hazards and refusal", () => {
+describe("hazards and refusal", () => {
   it("blocks blind pool expansion and steers to a reversible throttle", async () => {
     const built = buildBuiltinTwin("pool-expansion-cascade");
     const ids = new IdFactory(new SeededRng(1), "hz");
@@ -126,7 +126,7 @@ describe("round 2 hazards and refusal", () => {
   });
 });
 
-describe("round 2 artifacts and nonce", () => {
+describe("artifacts and nonce", () => {
   it("renders markdown, OTLP, and run-trace artifacts from a completed snapshot", async () => {
     const snap = await runOrchestrator({
       scenarioId: "payment-429-cascade",
@@ -150,7 +150,7 @@ describe("round 2 artifacts and nonce", () => {
       timing: FAST_TIMING,
       operatorNonce: "browser-nonce",
     });
-    const payload = openContinuation(paused.continuation!);
+    const payload = await openContinuation(paused.continuation!);
     assert.equal(payload.operatorNonceHash, hashOperatorNonce("browser-nonce"));
   });
 });

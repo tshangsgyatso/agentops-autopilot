@@ -13,6 +13,9 @@ async function main() {
     guardrailRecall: result.guardrailRecall,
     heldOutCases: result.heldOutCases,
     passRate: result.passRate,
+    hardCaseSummary: result.hardCaseSummary,
+    constructionNote: result.constructionNote,
+    limitsNote: result.limitsNote,
     ablations: result.ablations,
   }, null, 2));
 }

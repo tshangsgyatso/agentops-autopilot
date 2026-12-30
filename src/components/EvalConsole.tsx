@@ -50,10 +50,10 @@ export function EvalConsole() {
           <div>
             <h1 className="text-2xl font-semibold">Live eval suite</h1>
             <p className="mt-2 max-w-3xl text-sm leading-6 text-[#94a3b8]">
-              This button executes the real orchestrator across built-in scenarios, all 50 held-out seeds, chaos
-              cases, adversarial guardrail probes, and full 50-seed ablations. Accuracy, calibration, resolution,
-              unsafe-action count, and ablation deltas are measured from that live run. The Built-in Engine is used;
-              no external LLM is called.
+              This button executes the Built-in Engine across built-in scenarios, 50 held-out seeds from the same
+              scenario generator, chaos cases, a Safety Critic probe, hard cases that can fail or escalate, and
+              50-seed ablations. Held-out accuracy is not evidence that the engine can diagnose unseen production
+              incidents. No external LLM is called.
             </p>
           </div>
           <button
@@ -88,6 +88,12 @@ export function EvalConsole() {
             <Stat label="Held-out seeds" value={String(result.heldOutCases)} />
           </section>
           <p className="text-xs leading-5 text-[#94a3b8]">{result.recoveryMetricNote}</p>
+          <section className="panel p-4 text-xs leading-5 text-[#94a3b8]">
+            <h2 className="mb-2 text-sm font-semibold text-[#e2e8f0]">How this eval set is built</h2>
+            <p>{result.constructionNote}</p>
+            <p className="mt-2">{result.limitsNote}</p>
+            <p className="mt-2">{result.hardCaseSummary}</p>
+          </section>
           <section className="panel p-4">
             <h2 className="mb-2 text-sm font-semibold">Ablations</h2>
             <ul className="space-y-1 text-xs text-[#94a3b8]">

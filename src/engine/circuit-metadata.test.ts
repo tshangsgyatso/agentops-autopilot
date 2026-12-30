@@ -3,7 +3,7 @@ import { describe, it } from "node:test";
 import { runOrchestrator } from "@/agents/orchestrator";
 import { DEFAULT_CHAOS, DEFAULT_TIMING } from "@/lib/types";
 
-describe("round 5 circuit trace metadata", () => {
+describe("circuit trace metadata", () => {
   it("sets meta.before to the pre-transition state on every circuit event", async () => {
     const recovered = await runOrchestrator({
       scenarioId: "payment-429-cascade",

@@ -15,7 +15,7 @@ import {
 
 const NGINX_TIMEOUT_LOG = "upstream timed out (110: Connection timed out) while reading response header from upstream";
 
-describe("round 3 demo reliability", () => {
+describe("demo reliability", () => {
   it("allows 20 sequential incident-run tokens and rejects a genuine flood", async () => {
     resetRateLimitForTests();
     for (let i = 0; i < 20; i += 1) {

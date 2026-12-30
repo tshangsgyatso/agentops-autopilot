@@ -15,6 +15,11 @@ export function clientKey(request: Request): string {
   return forwarded || request.headers.get("x-real-ip") || "local";
 }
 
+export function clientSession(request: Request): string | undefined {
+  const session = request.headers.get("x-agentops-session")?.trim() ?? "";
+  return /^[a-zA-Z0-9_-]{8,80}$/.test(session) ? session : undefined;
+}
+
 const inflight = { runs: 0, evals: 0 };
 
 export function enterWork(kind: "runs" | "evals", max: number): boolean {

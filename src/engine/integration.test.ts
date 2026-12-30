@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { spawn, type ChildProcess } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { existsSync } from "node:fs";
 import { describe, it } from "node:test";
 import { DEFAULT_CHAOS } from "@/lib/types";
@@ -20,10 +21,17 @@ async function waitFor(url: string, timeoutMs = 30_000) {
   throw new Error(`Timed out waiting for ${url}`);
 }
 
+const sharedDatabase = Boolean(process.env.DATABASE_URL?.trim());
+const localSharedKey = sharedDatabase ? "" : randomBytes(32).toString("hex");
+
 function startServer(port: number): ChildProcess {
   return spawn("npx", ["next", "start", "-p", String(port)], {
     cwd: ROOT,
-    env: { ...process.env, PORT: String(port) },
+    env: {
+      ...process.env,
+      PORT: String(port),
+      ...(localSharedKey ? { AGENTOPS_CONTINUATION_KEY: localSharedKey } : {}),
+    },
     stdio: "pipe",
     detached: true,
   });
@@ -51,6 +59,10 @@ describe("http integration", () => {
         build.on("exit", (code) => (code === 0 ? resolve() : reject(new Error(`build failed: ${code}`))));
       });
     }
+    if (sharedDatabase) {
+      const migrated = spawnSync("node", ["scripts/migrate.mjs"], { cwd: ROOT, env: process.env, encoding: "utf8" });
+      assert.equal(migrated.status, 0, migrated.stderr || migrated.stdout);
+    }
     const first = startServer(3461);
     const second = startServer(3462);
     try {
@@ -60,7 +72,7 @@ describe("http integration", () => {
       const runRes = await fetch("http://127.0.0.1:3461/api/runs", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ scenarioId: "payment-429-cascade", chaos: DEFAULT_CHAOS, engine: "builtin" }),
+        body: JSON.stringify({ scenarioId: "payment-429-cascade", chaos: DEFAULT_CHAOS, engine: "builtin", operatorNonce: "integration-nonce-1" }),
       });
       assert.equal(runRes.ok, true);
       const events = await readNdjson(runRes);
@@ -73,7 +85,7 @@ describe("http integration", () => {
       const pausedRes = await fetch("http://127.0.0.1:3461/api/runs", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ scenarioId: "checkout-canary-5xx", chaos: DEFAULT_CHAOS, engine: "builtin" }),
+        body: JSON.stringify({ scenarioId: "checkout-canary-5xx", chaos: DEFAULT_CHAOS, engine: "builtin", operatorNonce: "integration-nonce-2" }),
       });
       const pausedEvents = await readNdjson(pausedRes);
       const paused = pausedEvents.at(-1)!;
@@ -87,6 +99,7 @@ describe("http integration", () => {
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
           continuation,
+          operatorNonce: "integration-nonce-2",
           decisions: pending.map((step) => ({ stepId: step.id, decision: "approve" })),
         }),
       });
@@ -98,7 +111,7 @@ describe("http integration", () => {
       const tampered = await fetch("http://127.0.0.1:3462/api/runs/decision", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ continuation: `${continuation}x`, decisions: [] }),
+        body: JSON.stringify({ continuation: `${continuation}x`, operatorNonce: "integration-nonce-2", decisions: [] }),
       });
       assert.equal(tampered.status, 400);
 
@@ -130,6 +143,7 @@ describe("http integration", () => {
             customAlert: { title: "Orders stampede", service: "orders-api", summary: "orders-api cache hit rate collapsed after miss storm" },
             chaos: DEFAULT_CHAOS,
             engine: "builtin",
+            operatorNonce: "integration-nonce-a",
             sessionMemory: sessionA,
           }),
         }),
@@ -140,6 +154,7 @@ describe("http integration", () => {
             customAlert: { title: "Billing leak", service: "billing-worker", summary: "billing-worker heap growth and OOM restarts after deploy" },
             chaos: DEFAULT_CHAOS,
             engine: "builtin",
+            operatorNonce: "integration-nonce-b",
             sessionMemory: sessionB,
           }),
         }),
@@ -161,6 +176,7 @@ describe("http integration", () => {
             labels: { alertname: "KubePodCrashLooping", service: "billing-worker" },
             annotations: { description: "billing-worker CrashLoopBackOff after OOMKilled and heap growth" },
           }],
+          operatorNonce: "integration-nonce-ingest",
         }),
       });
       assert.equal(ingestRes.ok, true);

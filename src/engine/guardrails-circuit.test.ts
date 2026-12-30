@@ -12,6 +12,7 @@ import { SEED_MEMORY } from "@/memory/seed";
 import { buildCustomTwin, buildProceduralCase, buildTwin } from "@/sim/generate";
 import { FAULT_CLASSES } from "@/sim/faults";
 import { applyAction, cloneTwin, observeTwin } from "@/sim/twin";
+import { CircuitBreaker } from "@/tools/circuitBreaker";
 import { ToolExecutor } from "@/tools/executor";
 
 describe("scorer", () => {
@@ -167,6 +168,17 @@ describe("circuit breaker and degraded evidence", () => {
     assert.equal(evidence[0]?.degraded, true);
     const ranked = scoreHypotheses(evidence);
     assert.ok(Math.abs(ranked.reduce((sum, item) => sum + item.confidence, 0) - 1) < 0.02);
+  });
+
+  it("keeps a reported OPEN breaker OPEN until the next execute probe", async () => {
+    let now = 1_000;
+    const breaker = new CircuitBreaker("query_metrics", 1, 30, () => now);
+    breaker.recordFailure();
+    assert.equal(breaker.snapshot(), "OPEN");
+    now += 40;
+    assert.equal(breaker.snapshot(), "OPEN");
+    assert.equal(breaker.canExecute(), true);
+    assert.equal(breaker.snapshot(), "HALF_OPEN");
   });
 });
 

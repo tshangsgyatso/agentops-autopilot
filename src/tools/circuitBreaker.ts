@@ -14,7 +14,6 @@ export class CircuitBreaker {
   ) {}
 
   snapshot(): CircuitState {
-    this.maybeHalfOpen();
     return this.state;
   }
 

@@ -12,8 +12,9 @@ export function parseRunRequest(body: unknown): RunRequest {
     injectPartialTelemetryLoss: Boolean(chaosInput.injectPartialTelemetryLoss),
     injectSustainedOutage: Boolean(chaosInput.injectSustainedOutage),
   };
-  const engine: EngineMode = input.engine === "byok" ? "byok" : "builtin";
+  const requested: EngineMode = input.engine === "byok" ? "byok" : input.engine === "builtin" ? "builtin" : "hosted";
   const byok = parseByok(input.byok);
+  const engine: EngineMode = requested === "byok" && byok ? "byok" : requested === "byok" || requested === "hosted" ? "hosted" : "builtin";
   const scenarioId = typeof input.scenarioId === "string" ? sanitizeText(input.scenarioId, 80) : undefined;
   const customAlert = input.customAlert ? parseAlert(input.customAlert) : undefined;
   if (!scenarioId && !customAlert) throw new Error("Provide scenarioId or customAlert");
@@ -23,13 +24,13 @@ export function parseRunRequest(body: unknown): RunRequest {
     scenarioId: customAlert ? undefined : scenarioId,
     customAlert,
     chaos: chaos ?? DEFAULT_CHAOS,
-    engine: byok ? engine : "builtin",
+    engine,
     byok: engine === "byok" ? byok : undefined,
     seed,
     sessionMemory,
     investigationMode: input.investigationMode === "fixed" ? "fixed" : "adaptive",
     memoryEnabled: input.memoryEnabled === false ? false : true,
-    operatorNonce: typeof input.operatorNonce === "string" ? sanitizeText(input.operatorNonce, 80) : undefined,
+    operatorNonce: requireOperatorNonce(input.operatorNonce),
     ingestSource: typeof input.ingestSource === "string" ? sanitizeText(input.ingestSource, 40) : undefined,
   };
 }
@@ -71,6 +72,12 @@ function parseByok(value: unknown): ByokConfig | undefined {
 function optionalNumber(value: unknown, min: number, max: number): number | undefined {
   if (typeof value !== "number" || Number.isNaN(value)) return undefined;
   return Math.min(max, Math.max(min, value));
+}
+
+function requireOperatorNonce(value: unknown): string {
+  const nonce = typeof value === "string" ? sanitizeText(value, 80) : "";
+  if (nonce.length < 8) throw new Error("operatorNonce is required");
+  return nonce;
 }
 
 export function jsonError(message: string, status: number): Response {

@@ -1,17 +1,29 @@
-<!-- BEGIN:nextjs-agent-rules -->
+# AgentOps Autopilot
 
-## This is NOT the Next.js you know
+This repository is a Next.js App Router incident-response console. The default judge path tries Cloudflare Workers AI, through the separately deployed proxy, and shows the model output in the trace when the call happens. A failed model call falls back to the deterministic Built-in Engine, and each trace step names the engine that produced it. Evals stay on the Built-in Engine. Telemetry is simulated and must stay labeled as simulated.
 
-This version has breaking changes — APIs, conventions, and file structure may all differ from your training data. Read the relevant guide in `node_modules/next/dist/docs/` (resolved from this file's directory; in monorepos the `next` package may not be visible from the repo root) before writing any code. Heed deprecation notices.
+## Working rules
 
-This block is written and re-added by `next dev` — verify at `node_modules/next/dist/server/lib/generate-agent-files.js`. Removing it from a diff only re-creates the uncommitted change; committing it with your work keeps the tree clean.
+- Do not fabricate metrics. Eval and demo numbers must come from an actual run.
+- Keep the keyless hosted-model path as the Command Center default, with the Built-in Engine as the eval baseline and automatic fallback. The default provider is the Turnstile-gated Workers AI proxy configured by `AGENTOPS_AI_PROXY_URL`. Optional BYOK keys stay in the browser tab. Never commit or print Turnstile or ticket secrets.
+- Schema-incompatible rollback must propose the forward fix `kubectl set env deploy/orders-writer SCHEMA_STRATEGY=expand-contract FEATURE_FLAG=off`. Do not recommend `kubectl rollout undo` for that scenario.
+- Retryable timeouts and 429s may recover through the circuit breaker. A sustained tool outage stays OPEN, tool recovery is 0, and the run escalates.
+- Continuation replay must keep the original run id.
 
-<!-- END:nextjs-agent-rules -->
+## Commands
 
-<!-- BEGIN:nextjs-agent-upgrade -->
+```bash
+npm test
+npm run lint
+npm run typecheck
+npm run verify:all
+npm run build
+```
 
-## Next.js upgrade reminders
+## Layout
 
-Upgrade reminders emitted by this project's installed Next.js CLI during `next dev` or `next build` are part of the `experimental.agentUpgrade` workflow. Follow these reminders' instructions while respecting user instructions declining upgrades.
-
-<!-- END:nextjs-agent-upgrade -->
+- `src/agents/` orchestrator, triage, investigator, planner, critic, verifier
+- `src/sim/` causal twin, hazards, scenario generator
+- `src/tools/` executor and circuit breaker
+- `src/components/` command center UI
+- `ARCHITECTURE.md` full design notes

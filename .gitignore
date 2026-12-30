@@ -43,3 +43,6 @@ next-env.d.ts
 # verification output
 verify-report.json
 
+# local embedded database
+.pglite/
+

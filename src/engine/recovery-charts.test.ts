@@ -13,7 +13,7 @@ function mean(points: number[], window: [number, number]): number {
   return slice.reduce((sum, value) => sum + value, 0) / slice.length;
 }
 
-describe("round 4 production defects", () => {
+describe("recovery charts and guardrail counters", () => {
   it("keeps baseline, incident spike, and recovery windows on every resolved scenario", async () => {
     for (const scenarioId of RESOLVED_SCENARIOS) {
       const snap = await runOrchestrator({

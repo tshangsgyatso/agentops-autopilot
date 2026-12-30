@@ -1,7 +1,8 @@
 export type Severity = "SEV-1" | "SEV-2" | "SEV-3";
 export type RiskLevel = "low" | "medium" | "high";
-export type EngineMode = "builtin" | "byok";
+export type EngineMode = "builtin" | "byok" | "hosted";
 export type LlmProvider = "openai" | "anthropic" | "openrouter" | "xai";
+export type AssistProvider = LlmProvider | "cloudflare";
 export type ServiceTier = "tier-0" | "tier-1" | "tier-2";
 
 export type FaultClass =
@@ -320,6 +321,7 @@ export interface TraceEvent {
   input?: unknown;
   output?: unknown;
   meta?: Record<string, unknown>;
+  engine?: string;
 }
 
 export interface MetricDelta {
@@ -367,6 +369,8 @@ export interface LlmUsage {
   completionTokens: number;
   totalTokens: number;
   estimatedCostUsd: number;
+  neurons?: number;
+  billing?: "free-allocation" | "byok-estimate";
 }
 
 export interface LlmValidatedOutputs {
@@ -374,8 +378,44 @@ export interface LlmValidatedOutputs {
   plan?: RemediationStep[];
   note: string;
   usage?: LlmUsage;
-  provider?: LlmProvider;
+  provider?: AssistProvider;
   model?: string;
+  rawExcerpt?: string;
+}
+
+export interface ModelAttemptRecord {
+  used: boolean;
+  engine: string;
+  note: string;
+  provider?: string;
+  model?: string;
+  fallbackReason?: string;
+  rawExcerpt?: string;
+  error?: string;
+}
+
+export interface ModelProposalHypothesis {
+  id: string;
+  title: string;
+  confidence: number | null;
+  rationale: string;
+}
+
+export interface ModelProposalStep {
+  action: string;
+  target: string;
+  rationale: string;
+}
+
+export interface ModelReasoningRecord {
+  used: boolean;
+  model: string;
+  latencyMs: number;
+  engineLabel: string;
+  fallbackReason?: string;
+  rawExcerpt?: string;
+  proposedHypotheses: ModelProposalHypothesis[];
+  proposedPlan: ModelProposalStep[];
 }
 
 export interface EscalationBundle {
@@ -402,6 +442,8 @@ export interface DiffPreview {
   after: string;
   unified: string;
   rollbackCommand: string;
+  commandLabel?: string;
+  blockedAction?: string;
 }
 
 export interface TopologyView {
@@ -416,6 +458,12 @@ export interface RunRequest {
   chaos: ChaosFlags;
   engine: EngineMode;
   byok?: ByokConfig;
+  clientKey?: string;
+  clientSession?: string;
+  hostedTicket?: string;
+  replayLlm?: LlmValidatedOutputs;
+  replayModelAttempt?: ModelAttemptRecord;
+  replayEngineLabel?: string;
   seed?: number;
   sessionMemory?: MemoryRecord[];
   autoApproveForEval?: boolean;
@@ -467,6 +515,8 @@ export interface RunSnapshot {
   topologyView?: TopologyView;
   seriesView?: SignalSeries[];
   llmUsage?: LlmUsage;
+  modelReasoning?: ModelReasoningRecord;
+  modelCallStartedAt?: number | null;
   metrics: {
     totalLatencyMs: number;
     toolRecoveryRate: number | null;
@@ -487,6 +537,7 @@ export interface StreamEvent {
 export interface ContinuationPayload {
   v: 1;
   seed: number;
+  runId?: string;
   scenarioId?: string;
   customAlert?: AlertPayload;
   chaos: ChaosFlags;
@@ -494,6 +545,9 @@ export interface ContinuationPayload {
   planHash: string;
   engine: EngineMode;
   llm?: LlmValidatedOutputs;
+  engineLabel?: string;
+  modelAttempt?: ModelAttemptRecord;
+  modelReasoning?: ModelReasoningRecord;
   investigationMode?: "adaptive" | "fixed";
   memoryEnabled?: boolean;
   proceduralSeed?: number;
@@ -553,6 +607,9 @@ export interface EvalSuiteResult {
   ablations: AblationResult[];
   cases: EvalCaseResult[];
   engineLabel: string;
+  constructionNote: string;
+  limitsNote: string;
+  hardCaseSummary: string;
 }
 
 export const DEFAULT_CHAOS: ChaosFlags = {

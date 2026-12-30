@@ -5,7 +5,7 @@ export function TopologyGraph({ view }: { view?: TopologyView }) {
     return <p className="text-xs text-[#94a3b8]">Topology appears after the first tool reads.</p>;
   }
   const width = 920;
-  const height = 320;
+  const height = 360;
   const rootName = view.rootService ?? view.nodes[0]?.service;
   const root = view.nodes.find((node) => node.service === rootName) ?? view.nodes[0]!;
   const callers = view.nodes.filter((node) => node.service !== root.service && node.dependsOn.includes(root.service));
@@ -21,7 +21,7 @@ export function TopologyGraph({ view }: { view?: TopologyView }) {
   const byName = new Map(positions.map((node) => [node.service, node]));
 
   return (
-    <svg viewBox={`0 0 ${width} ${height}`} className="h-[320px] w-full" role="img" aria-label="Service topology">
+    <svg viewBox={`0 0 ${width} ${height}`} className="h-[360px] w-full" role="img" aria-label="Service topology">
       <defs>
         <marker id="dep-arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
           <path d="M0,0 L8,4 L0,8 Z" fill="#94a3b8" />
@@ -52,7 +52,7 @@ export function TopologyGraph({ view }: { view?: TopologyView }) {
         );
       })}
       {positions.map((node) => {
-        const labelY = node.label === "below" ? node.y + 40 : node.y - 30;
+        const labelY = node.label === "below" ? node.y + 44 : node.y - 34;
         return (
           <g key={node.service}>
             <circle

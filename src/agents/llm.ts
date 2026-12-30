@@ -1,3 +1,4 @@
+import { extractJson, validateAssist } from "@/agents/llmSchema";
 import { withTimeout } from "@/lib/sleep";
 import type { ByokConfig, Hypothesis, LlmProvider, LlmUsage, RemediationStep, TriageResult } from "@/lib/types";
 import { TOOL_SCHEMAS } from "@/tools/schemas";
@@ -161,32 +162,3 @@ function usageOf(provider: LlmProvider, promptTokens: number, completionTokens: 
   };
 }
 
-function validateAssist(parsed: Record<string, unknown>): void {
-  if (parsed.hypotheses != null) {
-    if (!Array.isArray(parsed.hypotheses)) throw new Error("LLM hypotheses failed schema validation");
-    for (const item of parsed.hypotheses) {
-      if (!item || typeof item !== "object") throw new Error("LLM hypothesis item failed schema validation");
-      const row = item as Record<string, unknown>;
-      if (typeof row.id !== "string" || typeof row.title !== "string" || typeof row.confidence !== "number") {
-        throw new Error("LLM hypothesis fields failed schema validation");
-      }
-    }
-  }
-  if (parsed.plan != null) {
-    if (!Array.isArray(parsed.plan)) throw new Error("LLM plan failed schema validation");
-    for (const item of parsed.plan) {
-      if (!item || typeof item !== "object") throw new Error("LLM plan item failed schema validation");
-      const row = item as Record<string, unknown>;
-      if (typeof row.action !== "string" || typeof row.target !== "string") {
-        throw new Error("LLM plan fields failed schema validation");
-      }
-    }
-  }
-}
-
-function extractJson(text: string): Record<string, unknown> {
-  const start = text.indexOf("{");
-  const end = text.lastIndexOf("}");
-  if (start < 0 || end <= start) throw new Error("LLM response did not contain JSON");
-  return JSON.parse(text.slice(start, end + 1)) as Record<string, unknown>;
-}

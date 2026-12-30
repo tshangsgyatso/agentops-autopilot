@@ -1,4 +1,5 @@
 import { runInvestigator } from "@/agents/investigator";
+import { assistWithHostedModel } from "@/agents/hostedModel";
 import { maybeAssistWithLlm } from "@/agents/llm";
 import { planRemediation } from "@/agents/planner";
 import { scoreHypotheses, topFault } from "@/agents/rootCause";
@@ -15,6 +16,8 @@ import type {
   ContinuationPayload,
   DeployRecord,
   LlmValidatedOutputs,
+  ModelAttemptRecord,
+  ModelReasoningRecord,
   RemediationStep,
   RunRequest,
   RunSnapshot,
@@ -43,6 +46,7 @@ export interface DecisionInput {
   continuation: ContinuationPayload;
   decisions: Array<{ stepId: string; decision: "approve" | "reject"; note?: string }>;
   timing?: Partial<TimingProfile>;
+  hostedTicket?: string;
 }
 
 export class PlanHashMismatchError extends Error {
@@ -70,11 +74,16 @@ export async function resumeOrchestrator(input: DecisionInput, hooks: Orchestrat
     ingestSource: input.continuation.ingestSource,
     hazardKind: input.continuation.hazardKind,
     timing: input.timing,
+    hostedTicket: input.hostedTicket,
   };
   return executeRun(request, hooks, {
     decisions: input.decisions,
     expectedPlanHash: input.continuation.planHash,
     llm: input.continuation.llm,
+    engineLabel: input.continuation.engineLabel,
+    modelAttempt: input.continuation.modelAttempt,
+    modelReasoning: input.continuation.modelReasoning,
+    runId: input.continuation.runId,
   });
 }
 
@@ -91,6 +100,9 @@ export async function previewContinuation(payload: ContinuationPayload): Promise
     proceduralSeed: payload.proceduralSeed,
     ingestSource: payload.ingestSource,
     hazardKind: payload.hazardKind,
+    replayLlm: payload.llm,
+    replayModelAttempt: payload.modelAttempt,
+    replayEngineLabel: payload.engineLabel,
     stopAtGate: true,
   });
 }
@@ -102,6 +114,10 @@ async function executeRun(
     decisions: Array<{ stepId: string; decision: "approve" | "reject"; note?: string }>;
     expectedPlanHash: string;
     llm?: LlmValidatedOutputs;
+    engineLabel?: string;
+    modelAttempt?: ModelAttemptRecord;
+    modelReasoning?: ModelReasoningRecord;
+    runId?: string;
   } | null,
 ): Promise<RunSnapshot> {
   const timing = { ...DEFAULT_TIMING, ...request.timing };
@@ -118,16 +134,14 @@ async function executeRun(
   const executedKeys = new Set<string>();
 
   const snapshot: RunSnapshot = {
-    id: `ao_run_${randomUUID()}`,
+    id: resume?.runId ?? `ao_run_${randomUUID()}`,
     seed,
     createdAt: new Date(started).toISOString(),
     updatedAt: new Date(started).toISOString(),
     state: "QUEUED",
-    engine: request.engine === "byok" && (request.byok?.apiKey || resume?.llm) ? "byok" : "builtin",
-    engineLabel:
-      request.engine === "byok" && (request.byok?.apiKey || resume?.llm)
-        ? "BYOK with Built-in Engine fallback"
-        : "Built-in Engine (deterministic, no external LLM call)",
+    engine: selectedEngine(request, resume?.llm),
+    engineLabel: resume?.engineLabel ?? request.replayEngineLabel ?? selectedEngineLabel(request, resume?.llm),
+    modelReasoning: resume?.modelReasoning,
     simulated: true,
     scenarioId: resolved.scenarioId,
     scenarioTitle: resolved.title,
@@ -156,7 +170,10 @@ async function executeRun(
     hooks.onEvent?.({ event, seq, patch: redactSecrets(structuredClone(snapshot)) as StreamEvent["patch"] });
   };
 
-  const trace = (node: string, kind: TraceKind, title: string, extra?: { latencyMs?: number; input?: unknown; output?: unknown; meta?: Record<string, unknown> }) => {
+  let stepEngine = "Built-in Engine";
+  let modelAttempt: ModelAttemptRecord | undefined = resume?.modelAttempt ?? request.replayModelAttempt;
+  const trace = (node: string, kind: TraceKind, title: string, extra?: { latencyMs?: number; input?: unknown; output?: unknown; meta?: Record<string, unknown>; engine?: string }) => {
+    const engine = extra?.engine ?? stepEngine;
     snapshot.trace.push({
       id: ids.next("tr"),
       seq: snapshot.trace.length + 1,
@@ -168,7 +185,8 @@ async function executeRun(
       latencyMs: extra?.latencyMs,
       input: extra?.input ? redactSecrets(extra.input) : undefined,
       output: extra?.output ? redactSecrets(extra.output) : undefined,
-      meta: extra?.meta,
+      meta: { ...(extra?.meta ?? {}), engine },
+      engine,
     });
   };
 
@@ -309,21 +327,159 @@ async function executeRun(
       snapshot.diffPreview = buildDiffPreview(planned.plan, observedTopology);
     }
 
-    let llmOutputs: LlmValidatedOutputs | undefined = resume?.llm;
-    if (!resume && request.engine === "byok" && request.byok?.apiKey) {
+    let llmOutputs: LlmValidatedOutputs | undefined = resume?.llm ?? request.replayLlm;
+    if (!resume && !request.replayLlm && request.engine === "byok" && request.byok?.apiKey) {
+      snapshot.modelCallStartedAt = Date.now();
+      emit("delta");
       const assist = await maybeAssistWithLlm(request.byok, { alert: resolved.alert, evidence: investigation.evidence, hypotheses, plan: planned.plan });
-      trace("llm-gateway", "llm", assist.note, { latencyMs: assist.latencyMs, output: { used: assist.used, error: assist.error } });
+      snapshot.modelCallStartedAt = null;
+      emit("delta");
+      trace("llm-gateway", "llm", assist.note, {
+        latencyMs: assist.latencyMs,
+        engine: assist.used ? `BYOK · ${request.byok.provider}` : "Built-in Engine fallback",
+        output: { engine: assist.used ? "BYOK" : "Built-in Engine", used: assist.used, provider: request.byok.provider, model: assist.model, error: assist.error },
+      });
+      modelAttempt = {
+        used: Boolean(assist.used),
+        engine: assist.used ? `BYOK · ${request.byok.provider}` : "Built-in Engine fallback",
+        note: assist.note,
+        provider: request.byok.provider,
+        model: assist.model,
+        fallbackReason: assist.used ? undefined : "BYOK fallback after LLM error",
+        error: assist.error,
+      };
       if (assist.used) {
+        stepEngine = `BYOK · ${request.byok.provider}`;
         llmOutputs = { hypotheses: assist.hypotheses, plan: assist.plan, note: assist.note, usage: assist.usage, provider: request.byok.provider, model: assist.model };
         snapshot.llmUsage = assist.usage;
         if (assist.hypotheses?.length) hypotheses = assist.hypotheses;
         if (assist.plan?.length) planned = { ...planned, plan: assist.plan };
+        planned = enforceHazardPlan(twin, ids, planned, snapshot, trace, "BYOK");
+        llmOutputs = { ...llmOutputs, plan: planned.plan, hypotheses };
+        trace("llm-gateway", "agent_end", "BYOK hypotheses and plan accepted after schema validation", {
+          engine: stepEngine,
+          output: { hypotheses, plan: planned.plan },
+        });
       } else {
         snapshot.engineLabel = "Built-in Engine (BYOK fallback after LLM error)";
       }
-    } else if (resume?.llm?.plan?.length) {
-      planned = { ...planned, plan: resume.llm.plan };
-      if (resume.llm.hypotheses?.length) hypotheses = resume.llm.hypotheses;
+    } else if (!resume && !request.replayLlm && request.engine === "hosted") {
+      snapshot.modelCallStartedAt = Date.now();
+      emit("delta");
+      const assist = await assistWithHostedModel(
+        { alert: resolved.alert, evidence: investigation.evidence, hypotheses, plan: planned.plan },
+        request.clientKey ?? "local",
+        request.clientSession,
+        request.hostedTicket,
+      );
+      snapshot.modelCallStartedAt = null;
+      emit("delta");
+      trace("llm-gateway", "llm", assist.note, {
+        latencyMs: assist.latencyMs,
+        engine: assist.used ? "Cloudflare Workers AI" : "Built-in Engine fallback",
+        output: {
+          engine: assist.used ? "Cloudflare Workers AI" : "Built-in Engine",
+          used: assist.used,
+          provider: assist.provider,
+          model: assist.model,
+          modelOutput: assist.used ? { hypotheses: assist.hypotheses, plan: assist.plan } : undefined,
+          rawExcerpt: assist.rawExcerpt,
+          fallbackReason: assist.fallbackReason,
+          error: assist.error,
+          simulatedTelemetry: true,
+        },
+      });
+      modelAttempt = {
+        used: Boolean(assist.used && assist.hypotheses?.length && assist.plan?.length),
+        engine: assist.used ? "Cloudflare Workers AI" : "Built-in Engine fallback",
+        note: assist.note,
+        provider: assist.provider,
+        model: assist.model,
+        fallbackReason: assist.fallbackReason,
+        rawExcerpt: assist.rawExcerpt,
+        error: assist.error,
+      };
+      snapshot.modelReasoning = {
+        used: Boolean(assist.used && assist.hypotheses?.length && assist.plan?.length),
+        model: assist.model,
+        latencyMs: assist.latencyMs,
+        engineLabel: snapshot.engineLabel,
+        fallbackReason: assist.used && assist.hypotheses?.length && assist.plan?.length ? undefined : assist.fallbackReason,
+        rawExcerpt: assist.rawExcerpt,
+        proposedHypotheses: assist.proposedHypotheses ?? [],
+        proposedPlan: assist.proposedPlan ?? [],
+      };
+      if (assist.used && assist.hypotheses?.length && assist.plan?.length) {
+        stepEngine = "Cloudflare Workers AI";
+        hypotheses = assist.hypotheses;
+        planned = { ...planned, plan: assist.plan };
+        planned = enforceHazardPlan(twin, ids, planned, snapshot, trace, "Cloudflare Workers AI");
+        llmOutputs = {
+          hypotheses,
+          plan: planned.plan,
+          note: assist.note,
+          usage: assist.usage,
+          provider: "cloudflare",
+          model: assist.model,
+          rawExcerpt: assist.rawExcerpt,
+        };
+        snapshot.llmUsage = assist.usage;
+        snapshot.engineLabel = "Hosted model · Cloudflare Workers AI · Safety Critic decides execution";
+        snapshot.modelReasoning = { ...snapshot.modelReasoning!, engineLabel: snapshot.engineLabel, used: true, fallbackReason: undefined };
+        trace("llm-gateway", "agent_end", "Cloudflare Workers AI hypotheses and plan accepted after schema validation", {
+          engine: "Cloudflare Workers AI",
+          output: { hypotheses, plan: planned.plan, rawExcerpt: assist.rawExcerpt },
+        });
+        stepEngine = "Built-in Engine";
+      } else {
+        snapshot.engine = "hosted";
+        snapshot.engineLabel = `Built-in Engine fallback (${assist.fallbackReason ?? "hosted model output rejected"})`;
+        snapshot.modelReasoning = { ...snapshot.modelReasoning!, engineLabel: snapshot.engineLabel };
+      }
+    } else if (llmOutputs?.plan?.length) {
+      const replayEngine = llmOutputs.provider === "cloudflare" ? "Cloudflare Workers AI" : "BYOK";
+      planned = { ...planned, plan: llmOutputs.plan };
+      if (llmOutputs.hypotheses?.length) hypotheses = llmOutputs.hypotheses;
+      planned = enforceHazardPlan(twin, ids, planned, snapshot, trace, replayEngine);
+      llmOutputs = { ...llmOutputs, plan: planned.plan, hypotheses };
+      if (llmOutputs.usage) snapshot.llmUsage = llmOutputs.usage;
+      if (request.engine === "hosted" && llmOutputs.provider === "cloudflare") {
+        snapshot.engineLabel = "Hosted model · Cloudflare Workers AI · Safety Critic decides execution";
+      }
+      trace("llm-gateway", "llm", llmOutputs.note || `${replayEngine} output restored from the signed continuation`, {
+        engine: replayEngine,
+        output: {
+          engine: replayEngine,
+          used: true,
+          provider: llmOutputs.provider,
+          model: llmOutputs.model,
+          modelOutput: { hypotheses, plan: planned.plan },
+          rawExcerpt: llmOutputs.rawExcerpt,
+          simulatedTelemetry: true,
+        },
+      });
+      trace("llm-gateway", "agent_end", `${replayEngine} plan replayed from the signed continuation`, {
+        engine: replayEngine,
+        output: { hypotheses, plan: planned.plan, rawExcerpt: llmOutputs.rawExcerpt },
+      });
+    } else if (modelAttempt && !modelAttempt.used) {
+      snapshot.engineLabel = resume?.engineLabel
+        ?? request.replayEngineLabel
+        ?? (request.engine === "byok"
+          ? "Built-in Engine (BYOK fallback after LLM error)"
+          : `Built-in Engine fallback (${modelAttempt.fallbackReason ?? "hosted model output rejected"})`);
+      trace("llm-gateway", "llm", modelAttempt.note, {
+        engine: modelAttempt.engine || "Built-in Engine fallback",
+        output: {
+          engine: "Built-in Engine",
+          used: false,
+          provider: modelAttempt.provider,
+          model: modelAttempt.model,
+          fallbackReason: modelAttempt.fallbackReason,
+          error: modelAttempt.error,
+          simulatedTelemetry: true,
+        },
+      });
     }
 
     snapshot.hypotheses = hypotheses;
@@ -375,6 +531,7 @@ async function executeRun(
       const payload: ContinuationPayload = {
         v: 1,
         seed,
+        runId: snapshot.id,
         scenarioId: request.customAlert || request.proceduralSeed != null ? undefined : resolved.scenarioId,
         customAlert: request.customAlert,
         chaos,
@@ -382,6 +539,9 @@ async function executeRun(
         planHash: currentPlanHash,
         engine: snapshot.engine,
         llm: llmOutputs,
+        engineLabel: snapshot.engineLabel,
+        modelAttempt,
+        modelReasoning: snapshot.modelReasoning,
         investigationMode: request.investigationMode,
         memoryEnabled,
         proceduralSeed: request.proceduralSeed,
@@ -389,7 +549,7 @@ async function executeRun(
         ingestSource: request.ingestSource,
         hazardKind: request.hazardKind ?? twin.hazard,
       };
-      snapshot.continuation = sealContinuation(payload);
+      snapshot.continuation = await sealContinuation(payload);
       snapshot.pendingApprovals = pending;
       trace("hitl-gate", "approval", "Paused for human approval; continuation sealed", { output: { planHash: currentPlanHash } });
       emit("awaiting_approval", "AWAITING_APPROVAL");
@@ -730,4 +890,44 @@ function observedBlastFromTools(
 
 export function hashRequestSeed(request: RunRequest): number {
   return hashSeed(JSON.stringify({ scenarioId: request.scenarioId, custom: request.customAlert, seed: request.seed }));
+}
+
+function selectedEngine(request: RunRequest, resumed?: LlmValidatedOutputs): RunSnapshot["engine"] {
+  if (request.engine === "byok" && (request.byok?.apiKey || resumed || request.replayLlm)) return "byok";
+  if (request.engine === "hosted") return "hosted";
+  return "builtin";
+}
+
+function selectedEngineLabel(request: RunRequest, resumed?: LlmValidatedOutputs): string {
+  if (request.engine === "byok" && (request.byok?.apiKey || resumed || request.replayLlm)) {
+    return "BYOK with Built-in Engine fallback";
+  }
+  if (request.engine === "hosted") {
+    return "Hosted model · Cloudflare Workers AI";
+  }
+  return "Built-in Engine (deterministic, no external LLM call)";
+}
+
+function enforceHazardPlan(
+  twin: DigitalTwin,
+  ids: IdFactory,
+  planned: { plan: RemediationStep[]; counterfactuals: RunSnapshot["counterfactuals"] },
+  snapshot: RunSnapshot,
+  trace: (node: string, kind: TraceKind, title: string, extra?: { output?: unknown; engine?: string }) => void,
+  source: string,
+): { plan: RemediationStep[]; counterfactuals: RunSnapshot["counterfactuals"] } {
+  const hazard = reviewHazard(twin, ids);
+  if (!hazard) return planned;
+  snapshot.hazardReview = hazard.review;
+  snapshot.diffPreview = hazard.diff;
+  const blocked = planned.plan.some((step) => {
+    const text = `${step.action} ${step.rationale} ${step.inverse ?? ""}`;
+    return step.action === hazard.naive.action || /rollout undo/i.test(text);
+  });
+  if (!blocked) return planned;
+  trace("hazard-policy", "guardrail", `${source} plan included blocked action ${hazard.naive.action}; hazard policy kept the safe plan`, {
+    engine: "Built-in Engine",
+    output: { engine: "hazard-policy", blockedAction: hazard.naive.action, safeAction: hazard.safe.action },
+  });
+  return { ...planned, plan: [hazard.safe] };
 }
